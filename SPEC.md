@@ -1,0 +1,406 @@
+# Spezifikation: EinkaufsApp (Offline-First Android-PWA)
+
+## 1. Projektziel & Rahmenbedingungen
+
+Die **EinkaufsApp** ist eine rein lokale, offline-fähige Android-PWA zum Erstellen und Abarbeiten von Einkaufslisten im Einzelkauf für einen oder mehrere Klienten (Mandanten).
+
+### Kernprinzipien
+- **Tech-Stack:** Vanilla HTML5, CSS3, native ES-Module (`<script type="module">`), **Zero-Build**, kein Framework, keine externen Laufzeit-Abhängigkeiten oder CDNs (System-Font-Stack, Inline-SVGs).
+- **Datenhaltung:** 100 % lokal im Browser via **IndexedDB** (`navigator.storage.persist()`). Kein Backend, keine Cloud-Synchronisation, kein Tracking.
+- **Einzige optionale Netzwerkverbindung:** Direkter clientseitiger `fetch()`-Aufruf an die Google Gemini API beim Zettel-Scan (BYOK — Bring Your Own Key).
+- **Hosting:** GitHub Pages (Repository `schratjo-55/einkauf-pwa`, voraussichtlicher Subpath `/einkauf-pwa/`). Alle Pfade in HTML, CSS, JS, Manifest und Service Worker müssen strikt **relativ** (`./...`) sein.
+
+### Explizite Nicht-Ziele
+- Kein Sammel-Einkauf über mehrere Klienten hinweg (immer strikter Einzelkauf pro aktivem Klienten).
+- Keine Preise, Budgets, Kassabons oder Abrechnungsfunktionen.
+- Keine Benutzerkonten, keine Multi-Device-Synchronisation.
+
+---
+
+## 2. Modularisierung & Dateistruktur
+
+```text
+/
+├── SPEC.md                    # Diese technische Spezifikation
+├── index.html                 # App-Shell, PWA-Meta-Tags, Grundstruktur & Modals
+├── styles.css                 # Dark-Mode-Designsystem, Mobile-First-Layout, Gesten-Styles
+├── manifest.webmanifest       # PWA-Manifest (relative Pfade, Standalone, Icons)
+├── sw.js                      # Service Worker (App-Shell-Caching, Offline-Fähigkeit)
+├── icons/                     # Statische PWA-Icons (Android Installierbarkeit)
+│   ├── icon.svg               # Vektor-Quelle / Favicon
+│   ├── icon-192.png           # 192x192 PNG (any & maskable)
+│   └── icon-512.png           # 512x512 PNG (any & maskable)
+└── js/
+    ├── categories.js          # 10 Laufweg-Kategorien, AT-Wörterbuch, Matching, Collator
+    ├── store.js               # IndexedDB (appState + scanPhotos), State-Logik, Import/Export
+    ├── scanner.js             # Kamera-Skalierung (Canvas), Gemini-2.5-Flash API-Client
+    ├── ui.js                  # DOM-Rendering, Bottom-Sheets, Swipe-Gesten, Snackbar, Lightbox
+    └── app.js                 # Bootstrap, Event-Orchestrierung, Wake Lock, SW-Registrierung
+```
+
+### Modul-Abhängigkeiten (zyklenfrei)
+
+```mermaid
+graph TD
+    app["js/app.js (Orchestrator & Wake Lock)"] --> store["js/store.js (IndexedDB & State)"]
+    app --> ui["js/ui.js (DOM, Gesten & Dialoge)"]
+    app --> scanner["js/scanner.js (Canvas & Gemini API)"]
+    app --> categories["js/categories.js (Kategorien & AT-Dict)"]
+    store --> categories
+    scanner --> categories
+    ui --> categories
+```
+
+---
+
+## 3. Datenhaltung & IndexedDB-Schema
+
+- **Datenbankname:** `einkaufsapp-db`
+- **Datenbankversion:** `1`
+- **Speicher-Persistenz:** Beim Start fragt `store.init()` über `navigator.storage?.persisted()` den Status ab und ruft bei Bedarf `navigator.storage?.persist()` auf. Der Persistenzstatus sowie die geschätzte Speichernutzung (`navigator.storage?.estimate()`) werden im Einstellungsmenü angezeigt.
+- **Schreib-Synchronisierung:** Alle Schreibzugriffe auf `appState` laufen in `js/store.js` über eine serialisierte Promise-Queue, damit schnelle Interaktionen (z. B. schnelles Tippen auf `+`/`–` oder mehrfaches Abhaken) keine IndexedDB-Race-Conditions verursachen.
+
+### Object Stores
+
+#### 1. `appState` (Key-Value Store ohne `keyPath`)
+Enthält zwei getrennte Records:
+- Key `"root"`: Der gesamte anwendungsrelevante Zustand (`AppState`) als atomares Objekt (ideal für konsistente Transaktionen und 1:1 JSON-Backups).
+- Key `"secrets"`: Sensible lokale Zugangsdaten (`{ geminiApiKey: string }`), bewusst getrennt vom `"root"`-Record, damit der API-Key niemals versehentlich in ein JSON-Backup gelangt.
+
+#### 2. `scanPhotos` (`keyPath: "id"`, Index `by_clientId` auf `clientId`)
+Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von gescannten Einkaufszetteln getrennt vom App-State:
+
+```js
+/**
+ * @typedef {Object} ScanPhotoRecord
+ * @property {string} id         // z. B. "photo_<uuid>"
+ * @property {string} clientId   // Zugehöriger Klient
+ * @property {Blob}   blob       // Skaliertes JPEG-Blob (image/jpeg)
+ * @property {number} width      // Breite in px (<= 1280)
+ * @property {number} height     // Höhe in px (<= 1280)
+ * @property {number} createdAt  // Unix-Timestamp (ms)
+ */
+```
+
+- Anzeige im UI über `URL.createObjectURL(blob)` mit sauberem `URL.revokeObjectURL(...)` beim Schließen der Vorschau/Lightbox.
+- Werden automatisch vollständig gelöscht, sobald die Einkaufsliste des jeweiligen Klienten geleert wird (oder manuell in der Foto-Ansicht gelöscht).
+
+### Datenmodell (`appState["root"]`)
+
+```js
+/**
+ * @typedef {Object} AppState
+ * @property {number} schemaVersion                              // Aktuell: 1
+ * @property {string} activeClientId                             // ID des aktiven Klienten
+ * @property {Client[]} clients                                  // Mindestens 1 Klient
+ * @property {BaseCatalogItem[]} baseCatalog                     // Gemeinsamer Grundkatalog
+ * @property {ClientCatalogItem[]} clientCatalog                 // Klienten-Overrides & eigene Artikel
+ * @property {Record<string, ShoppingListItem[]>} shoppingLists  // Key = clientId
+ * @property {Record<string, CategoryId>} learnedCategories      // Key = normalizeItemName(name)
+ * @property {AppSettings} settings                              // UI-/Geräteeinstellungen
+ */
+
+/**
+ * @typedef {Object} Client
+ * @property {string} id         // "client_<uuid>"
+ * @property {string} name       // z. B. "Privat", "Frau Huber"
+ * @property {string} color      // Hex-Farbe für Farbpunkt aus kuratierter Dark-Mode-Palette
+ * @property {number} createdAt
+ */
+
+/**
+ * @typedef {Object} BaseCatalogItem
+ * @property {string}     id         // "base_<uuid>"
+ * @property {string}     name       // Artikelname
+ * @property {CategoryId} category   // Eine der 10 festen Kategorie-IDs
+ * @property {number}     defaultQty // Standardmenge (>= 1, Default: 1)
+ * @property {string}     note       // Allgemeine Basis-Notiz (Default: "")
+ * @property {number}     createdAt
+ * @property {number}     updatedAt
+ */
+
+/**
+ * @typedef {Object} ClientCatalogItem
+ * @property {string}          id         // "cli_<uuid>"
+ * @property {string}          clientId   // Zugehöriger Klient
+ * @property {string|null}     baseRefId  // Referenz auf BaseCatalogItem.id (Override) oder null (rein klientenspezifisch)
+ * @property {string|null}     name       // Bei Override: null = erbt Basisnamen; bei eigenem Artikel: Pflicht
+ * @property {CategoryId|null} category   // Bei Override: null = erbt Basiskategorie
+ * @property {number|null}     defaultQty // Bei Override: null = erbt Basis-Standardmenge
+ * @property {string|null}     note       // null = erbt Basis-Notiz; string (auch "") überschreibt Basis-Notiz!
+ * @property {boolean}         hidden     // Optional: Basisartikel für diesen Klienten ausblenden
+ * @property {number}          updatedAt
+ */
+
+/**
+ * @typedef {"open"|"done"|"out_of_stock"} ItemStatus
+ *
+ * @typedef {Object} ShoppingListItem
+ * @property {string}     id         // "item_<uuid>"
+ * @property {{ baseId: string|null, clientItemId: string|null }|null} catalogRef
+ * @property {string}     name
+ * @property {number}     qty        // Ganzzahl >= 1
+ * @property {string}     note       // Kurze Notiz (Default: "")
+ * @property {CategoryId} category
+ * @property {ItemStatus} status     // "open" | "done" | "out_of_stock"
+ * @property {number}     addedAt
+ * @property {number}     updatedAt
+ */
+
+/**
+ * @typedef {Object} AppSettings
+ * @property {boolean} wakeLockEnabled    // Default: true
+ * @property {boolean} doneSectionOpen    // Default: true (einklappbar)
+ */
+```
+
+---
+
+## 4. Mandanten (Einzelkauf)
+
+- **Schneller Klienten-Umschalter im Header:** Zeigt den aktiven Klienten mit farbigem Punkt (12 px) + Namen + Chevron.
+- **Umschalt-Sheet:** 1 Tap auf den Header-Umschalter öffnet ein Bottom-Sheet mit:
+  - allen Klienten (Farbpunkt, Name, Zähler offener Artikel),
+  - sofortigem Wechsel per 1 Tap (`activeClientId` wird persistiert, Einkaufsliste, Auswahlliste und Scan-Foto-Button wechseln unmittelbar),
+  - Aktionen zum Anlegen, Umbenennen, Farbwechsel und Löschen eines Klienten.
+- **Farbpalette (Dark-Mode-optimiert):** 8 gut unterscheidbare Farben (z. B. `#34d399`, `#60a5fa`, `#f472b6`, `#fbbf24`, `#a78bfa`, `#fb7185`, `#2dd4bf`, `#fb923c`).
+- **Löschschutz:** Der letzte verbleibende Klient kann nicht gelöscht werden. Beim Löschen eines Klienten (mit Bestätigung) werden dessen `shoppingLists[clientId]`, alle `clientCatalog`-Einträge dieses Klienten und alle zugehörigen `scanPhotos` entfernt.
+- **Erststart (Seeding):** Legt automatisch einen Standard-Klienten („Privat“, `#34d399`) sowie einen kompakten österreichischen Starter-Grundkatalog (~60 häufige Artikel) an.
+
+---
+
+## 5. Katalog-System, Overrides & Suche (`de-AT`)
+
+### Merge-Logik (`getMergedCatalog(clientId)`)
+Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
+1. Für jeden Artikel in `baseCatalog` wird geprüft, ob ein Eintrag in `clientCatalog` mit `clientId === activeClientId && baseRefId === baseItem.id` existiert:
+   - Falls `override.hidden === true`: Artikel wird für diesen Klienten ausgeblendet.
+   - Falls Override vorhanden: Jedes Feld (`name`, `category`, `defaultQty`, `note`) nutzt den Override-Wert, sofern dieser `!== null && !== undefined` ist; andernfalls wird der Basiswert geerbt. Insbesondere überschreibt eine Klienten-Notiz (`override.note`, inklusive leerem String `""`) die Basis-Notiz.
+   - Ergebnis trägt `source: "override"` (sonst `"base"`).
+2. Alle rein klientenspezifischen Artikel (`clientId === activeClientId && baseRefId === null && !hidden`) werden mit `source: "client"` ergänzt.
+
+### Bearbeitungsverhalten
+- Wird ein Basisartikel aus der Auswahlliste heraus für den aktiven Klienten angepasst (z. B. klientenspezifische Notiz „laktosefrei“), legt das System standardmäßig einen **Klienten-Override** (`baseRefId`) an, sodass andere Klienten unbeeinflusst bleiben.
+- Im Bearbeiten-Sheet gibt es zusätzlich einen klaren Umschalter / Button **„Für alle Klienten (Grundkatalog) speichern“** sowie bei bestehenden Overrides **„Override zurücksetzen“**.
+- Neue Artikel können wahlweise nur zur aktuellen Einkaufsliste, in den Grundkatalog oder als rein klientenspezifischer Artikel gespeichert werden (beim Schnellanlegen über die Eingabeleiste: direkt auf Einkaufsliste + optional per Toggle/Default im Katalog).
+
+### Suche & Sortierung
+- Sortierung erfolgt konsistent über `new Intl.Collator('de-AT', { sensitivity: 'base', numeric: true })`.
+- Suche matcht normalisiert gegen `name` und `note`:
+  1. Prefix-Treffer im Artikelnamen (sortiert nach `de-AT`),
+  2. Substring-Treffer im Artikelnamen (sortiert nach `de-AT`),
+  3. Treffer in der (gemergten) Notiz (sortiert nach `de-AT`).
+- Gibt es keinen exakten Namenstreffer, erscheint eine direkte Schnell-Aktion **„+ `<Eingabe>` hinzufügen“** inkl. automatisch vorgeschlagener Kategorie.
+
+---
+
+## 6. Supermarkt-Kategorien & Offline-Klassifizierung (`js/categories.js`)
+
+### 10 Kategorien in fester Laufweg-Reihenfolge
+
+| # | `CategoryId` | Anzeigename | Beispielbegriffe (AT) |
+|---|---|---|---|
+| 1 | `produce` | Obst & Gemüse | Paradeiser, Erdäpfel, Karfiol, Melanzani, Marillen, Vogerlsalat, Kren, Schwammerl |
+| 2 | `bakery` | Brot & Gebäck | Semmeln, Kornspitz, Salzstangerl, Weckerl, Kipferl, Schwarzbrot, Topfengolatsche |
+| 3 | `dairy` | Kühlregal & Milch | Vollmilch, Topfen, Schlagobers, Sauerrahm, Teebutter, Bergkäse, Liptauer, Eier, Germ |
+| 4 | `meat_fish` | Fleisch/Wurst/Fisch | Faschiertes, Extrawurst, Leberkäse, Käsekrainer, Frankfurter, Beinschinken, Hendl, Lachs |
+| 5 | `frozen` | Tiefkühl | TK-Spinat, TK-Erbsen, Pommes, Fischstäbchen, Speiseeis, TK-Pizza, Germknödel |
+| 6 | `dry_baking` | Trockensortiment & Backen | Glattes/Griffiges Mehl, Staubzucker, Grieß, Fleckerl, Semmelbrösel, Reis, Kaffee, Müsli |
+| 7 | `canned_oils_spices` | Konserven/Öle/Gewürze | Kürbiskernöl, Olivenöl, Essig, Estragonsenf, Paradeismark, Essiggurkerl, Suppenwürfel |
+| 8 | `beverages` | Getränke | Mineralwasser, Almdudler, Holundersirup, Apfelsaft, Bier, Grüner Veltliner, Eistee |
+| 9 | `drugstore_household` | Drogerie & Haushalt | Klopapier, Küchenrolle, Wettex, Spülmittel, Waschmittel, Müllsäcke, Zahnpasta, Shampoo |
+| 10 | `other` | Sonstiges | Fallback für nicht zuordenbare Artikel |
+
+### Normalisierung & Offline-Zuordnung (`categorizeItem(name, learnedCategories)`)
+1. **Normalisierung (`normalizeItemName`):** Trim, Kleinschreibung (`toLocaleLowerCase('de-AT')`), Mehrfach-Leerzeichen kollabieren, führende/nachgestellte Satzzeichen entfernen.
+2. **Priorität 1 — Selbstlernend (`learnedCategories`):** Exakter Treffer für `normalizeItemName(name)` gewinnt immer.
+3. **Priorität 2 — Österreichisches Keyword-Wörterbuch:**
+   - Exakter Match gegen Wörterbuch-Einträge.
+   - Mehrwort-Phrasen-Match (z. B. `"tk pizza"`, `"grüner veltliner"`, `"glattes mehl"`).
+   - Wortgrenzen- bzw. Komposita-Match (z. B. Präfix-/Suffix-sicher, sodass kurze Wörter wie `"eis"` **nicht** fälschlich `"reis"` oder `"fleisch"` treffen!). Bei mehreren Treffern gewinnt das spezifischste (längste) Keyword.
+4. **Priorität 3 — Fallback:** `'other'`.
+
+### Selbstlern-Mechanismus
+- Ändert der Nutzer manuell die Kategorie eines Artikels (im Artikel-Detail-Sheet, im Katalog-Editor oder im Zettel-Scan-Vorschau-Dialog), wird `learnedCategories[normalizeItemName(name)] = categoryId` dauerhaft in `appState` gespeichert.
+- Bei künftigen Eingaben, Bulk-Importen und Zettel-Scans wird diese gelernte Kategorie automatisch angewendet.
+
+---
+
+## 7. Backup, JSON-Import & Bulk-Text-Import
+
+### JSON-Backup & Import
+- **Export:** Erzeugt `einkaufsapp-backup-YYYY-MM-DD.json` mit:
+  ```json
+  {
+    "app": "EinkaufsApp",
+    "schemaVersion": 1,
+    "exportedAt": "2026-12-08T16:00:00.000Z",
+    "data": { "...": "Inhalt von appState['root']" }
+  }
+  ```
+  - **Sicherheit:** `secrets` (`geminiApiKey`) und temporäre `scanPhotos` werden **nicht** exportiert (Hinweis im Export-Dialog).
+- **Import:** Liest eine `.json`-Datei, validiert Struktur, Pflichtfelder, `schemaVersion` und gültige `CategoryId`s (mit Migrationsfunktion für künftige Versionen).
+  - Zeigt vor dem Überschreiben einen Bestätigungsdialog mit Zusammenfassung (Anzahl Klienten, Basisartikel, offene Listenposten).
+  - Der lokal gespeicherte `geminiApiKey` in `appState["secrets"]` bleibt unverändert erhalten; verwaiste `scanPhotos` nicht mehr vorhandener Klienten werden bereinigt.
+
+### Bulk-Text-Import (ein Artikel pro Zeile)
+- Erreichbar über das Einstellungsmenü (sowie optional über das Listen-Menü „Text importieren“).
+- Textarea zum Einfügen beliebiger Listen (z. B. aus WhatsApp/Notizen), ein Artikel pro Zeile.
+- Zielauswahl:
+  - **Aktuelle Einkaufsliste** (Standard, für aktiven Klienten),
+  - **Grundkatalog** (für alle Klienten),
+  - **Klienten-Katalog** (rein klientenspezifisch für aktiven Klienten).
+- **Zeilen-Parser (offline):**
+  - Entfernt Leerzeilen und führende Listenpräfixe (`- `, `* `, `• `, `1. `, `[ ] `, `[x] `).
+  - Erkennt optionale Notiz in Klammern am Zeilenende: `Milch (laktosefrei)` → `name: "Milch"`, `note: "laktosefrei"`.
+  - Erkennt einfache ganzzahlige Mengen am Anfang oder Ende: `2x Milch`, `3 Semmeln`, `2 Stk. Äpfel`, `Eier x2` → `qty: 2/3` (Mengen mit Einheiten wie `500g Faschiertes` bleiben erhalten bzw. wandern als `note: "500g"` mit `qty: 1`).
+  - Gleicht erkannte Namen gegen den gemergten Katalog des Klienten ab (übernimmt Katalog-Kategorie und ggf. Klienten-Notiz) und nutzt sonst `categorizeItem()`.
+  - Bei Import in die Einkaufsliste: offene Duplikate (gleicher normalisierter Name & gleiche Notiz) erhöhen `qty`, statt doppelte Zeilen anzulegen.
+
+---
+
+## 8. Zettel-Scan (BYOK mit Gemini 2.5 Flash)
+
+### Ablauf
+1. **Kamera-Upload:** Tippen auf den Kamera-Button in der Daumenzone:
+   - Prüft zuerst, ob ein lokaler API-Key gespeichert ist (falls nicht: Hinweis-Dialog mit Direkt-Sprung zum API-Key-Feld in den Einstellungen) und ob `navigator.onLine === true`.
+   - Öffnet `<input type="file" accept="image/*" capture="environment">` für die Rückkamera (zusätzlich Option „Aus Galerie wählen“ ohne `capture`, z. B. für per Messenger erhaltene Zettel-Fotos).
+2. **Clientseitige Canvas-Skalierung (`js/scanner.js`):**
+   - Lädt das Bild EXIF-orientierungskorrekt via `createImageBitmap(file)` (Fallback: `HTMLImageElement`).
+   - Skaliert proportional auf maximal **1280 px** längste Kante (keine Hochskalierung kleinerer Bilder).
+   - Exportiert via `canvas.toBlob(..., 'image/jpeg', 0.82)` als JPEG-`Blob` (für `scanPhotos`) und erzeugt daraus die Base64-Daten für die API.
+   - Gibt Bitmap-/ObjectURL-Speicher sofort wieder frei.
+3. **Direkter API-Aufruf (`fetch()`):**
+   - URL: `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`
+   - Authentifizierung: HTTP-Header `x-goog-api-key: <localApiKey>` (niemals als URL-Parameter, niemals im Repo).
+   - Timeout: `AbortController` mit 30 Sekunden Limit + sichtbarer „Abbrechen“-Button im Lade-Overlay.
+   - `generationConfig`:
+     - `temperature: 0.1`
+     - `thinkingConfig: { thinkingBudget: 0 }` (geringe Latenz & Kosten bei strukturierter Extraktion)
+     - `responseMimeType: "application/json"`
+     - `responseSchema`:
+       ```json
+       {
+         "type": "ARRAY",
+         "items": {
+           "type": "OBJECT",
+           "properties": {
+             "name": { "type": "STRING" },
+             "qty": { "type": "INTEGER" },
+             "note": { "type": "STRING" },
+             "category": {
+               "type": "STRING",
+               "enum": [
+                 "produce",
+                 "bakery",
+                 "dairy",
+                 "meat_fish",
+                 "frozen",
+                 "dry_baking",
+                 "canned_oils_spices",
+                 "beverages",
+                 "drugstore_household",
+                 "other"
+               ]
+             }
+           },
+           "required": ["name", "qty", "note", "category"]
+         }
+       }
+       ```
+   - **Prompt-Instruktion:** Österreichische Artikelnamen beibehalten, `qty` als positive Ganzzahl (Default `1`; Gewichts-/Packungsangaben wie `"500g"` oder `"1 Pkg."` in `note`), `category` strikt aus den 10 IDs wählen, unleserliches mit `?` in `note` markieren.
+   - **Lokale Nachbearbeitung:** Validierung des JSON-Arrays, `qty = Math.max(1, Math.round(qty) || 1)`, Abgleich gegen `learnedCategories` (gelernte Kategorie überschreibt unsichere Zuordnung) und Katalog-Hinweise.
+   - **Fehlerbehandlung:** Klare deutsche Fehlermeldungen für Offline, Timeout, 400/401/403 (ungültiger API-Key), 429 (Limit erreicht) und sonstige Netzwerk-/Parse-Fehler.
+4. **Vorschau- & Editier-Dialog:**
+   - Zeigt oben ein aufklappbares Vorschaubild des gescannten Zettels (Tap öffnet Vollbild-Zoom).
+   - Listet alle erkannten Artikel mit Checkbox, editierbarem Namen, `–`/`+` Menge, editierbarer Notiz und Kategorie-Select.
+   - Button **„+ Artikel hinzufügen“** für ggf. übersehene Zeilen.
+   - **„Übernehmen“**: Fügt alle angehakten Artikel zur Einkaufsliste des aktiven Klienten hinzu (bei manuellem Ändern einer Kategorie wird diese in `learnedCategories` gelernt) und speichert das skalierte JPEG-`Blob` in `scanPhotos` für diesen Klienten.
+   - **„Abbrechen“**: Verwirft Scan-Ergebnis und Foto ohne Speicherung.
+5. **Temporäre Originalfoto-Anzeige:**
+   - Solange mindestens ein Foto in `scanPhotos` für `activeClientId` existiert, zeigt der Header ein Foto-/Zettel-Symbol (mit Badge bei mehreren Fotos).
+   - Tap öffnet eine dunkle Vollbild-Lightbox (Zoom per Doppeltipp / `–`/`+`, Blättern bei mehreren Fotos, Button „Foto löschen“).
+   - Beim **Leeren der Einkaufsliste** des Klienten werden alle zugehörigen `scanPhotos` automatisch gelöscht.
+
+---
+
+## 9. UI/UX-Spezifikation
+
+### Farbpalette (Ruhiger Dark Mode)
+
+| Rolle | Token | Wert |
+|---|---|---|
+| Hintergrund | `--bg-base` | `#111315` |
+| Cards / Zeilen | `--bg-surface` | `#1a1d21` |
+| Erhöhte Flächen / Inputs / Modals | `--bg-elevated` | `#23272d` |
+| Rahmen / Trennlinien | `--border-subtle` | `#2c3138` |
+| Primärtext | `--text-primary` | `#f3f4f6` |
+| Sekundärtext / Notizen | `--text-secondary` | `#9ca3af` |
+| Primärakzent / Aktiv / Erledigt | `--accent-primary` | `#34d399` |
+| Status Ausverkauft / Warnung | `--accent-warn` | `#f59e0b` |
+| Destruktiv (Löschen) | `--accent-danger` | `#ef4444` |
+
+### Ergonomie & Layout
+- **Zeilenhöhe:** Mindestens **48 px** (`min-height: 52px` für Artikelzeilen), Touch-Targets mind. `44 × 44 px`.
+- **Safe Areas:** Berücksichtigung von `env(safe-area-inset-top)` und `env(safe-area-inset-bottom)`.
+- **Vertikale Struktur (100 dvh, kein Body-Überlauf):**
+  1. **Header (oben, fixiert):** Klienten-Umschalter (Farbpunkt + Name) links; rechts: Scan-Foto-Button (nur bei vorhandenen Fotos), Wake-Lock-Toggle, Menü/Einstellungen-Button.
+  2. **Scrollbarer Inhaltsbereich:**
+     - **Tab „Einkaufsliste“:** Offene Artikel gruppiert nach den 10 Kategorien in fester Laufweg-Reihenfolge (leere Kategorien ausgeblendet); darunter eigener Abschnitt **Ausverkauft** (`#f59e0b` hervorgehoben); ganz unten einklappbarer Abschnitt **Erledigt (N)** (gedimmt, durchgestrichen). Jede Zeile zeigt Check-Button, Name + Notiz (Tap öffnet Detail-Sheet) und `–` `Menge` `+` (bei `qty === 1` ist `–` deaktiviert, um versehentliches Löschen zu verhindern).
+     - **Tab „Auswahlliste“:** Gemergter Katalog für den aktiven Klienten mit optionalem horizontalem Kategorie-Filter-Chip-Strip. 1-Tap legt den Artikel auf die Einkaufsliste (oder erhöht Menge `+1`, mit Badge „×2 auf Liste“); Bearbeiten-Icon öffnet den Katalog-/Override-Editor. Klienten-Overrides/eigene Artikel zeigen den Farbpunkt des Klienten als dezenten Indikator.
+  3. **Daumenzone (unten fixiert):**
+     - **Eingabe-/Suchleiste + Kamera-Button:** Filtert live den gemergten Katalog (`de-AT`) und öffnet im Einkaufslisten-Tab ein kompaktes Vorschlags-Popover direkt oberhalb des Eingabefelds (inkl. Schnell-Hinzufügen für neue Begriffe). Rechts daneben der deutlich erreichbare Kamera-Button für den Zettel-Scan.
+     - **Bottom-Tabs:** Zwei große Tabs — **Einkaufsliste** (mit Badge offener Artikel) und **Auswahlliste**.
+
+### Swipe-Gesten & Undo-Snackbar
+- Implementiert über Pointer Events mit horizontaler Achsen-Sperre (`|dx| > 10px` und `|dx| > |dy| * 1.3`, `touch-action: pan-y`), damit vertikales Scrollen flüssig bleibt.
+- **Swipe nach rechts** (> 72 px, Grün `#34d399`): Markiert offenen Artikel als `done` (bzw. setzt `done`/`out_of_stock` zurück auf `open`).
+- **Swipe nach links kurz/mittel** (72 px – 150 px, Amber `#f59e0b`): Markiert Artikel als `out_of_stock` (Ausverkauft).
+- **Swipe nach links weit** (> 150 px, Rot `#ef4444`): Entfernt den Artikel von der Einkaufsliste (visuelles Umschalten des Hintergrunds + optionales `navigator.vibrate?.(15)`).
+- **Undo-Snackbar:** Erscheint bei jeder Swipe-Aktion (und beim Löschen) für 4,5 Sekunden oberhalb der Daumenzone mit Button **„Rückgängig“**, der den exakten vorherigen Zustand wiederherstellt.
+
+### Screen Wake Lock
+- Nutzt `navigator.wakeLock?.request('screen')`.
+- Ist standardmäßig aktiviert (umschaltbar über Header-Icon und Einstellungen), solange die App im Vordergrund ist.
+- Re-akquiriert den Lock automatisch bei `document.addEventListener('visibilitychange', ...)` sobald `document.visibilityState === 'visible'` wird.
+- Auf Browsern ohne Wake-Lock-Support wird das Icon dezent ausgeblendet (Graceful Degradation).
+
+### Sicherheit & Barrierefreiheit
+- Strikte XSS-Prävention: Nutzertexte, importierte Listen und Gemini-Antworten werden ausschließlich über `textContent` / DOM-Elemente gerendert (kein unsanitiertes `innerHTML`).
+- Semantische HTML-Elemente (`<header>`, `<main>`, `<nav>`, `<dialog>`/`role="dialog"`), `aria-label` für Icon-Buttons, Fokus-Management bei Modals, Respektierung von `prefers-reduced-motion`.
+
+---
+
+## 10. PWA & Offline-Strategie (`manifest.webmanifest` & `sw.js`)
+
+- **`manifest.webmanifest`:**
+  - `start_url: "./"`, `scope: "./"`, `display: "standalone"`, `orientation: "portrait"`
+  - `background_color: "#111315"`, `theme_color: "#111315"`
+  - PNG-Icons (`icons/icon-192.png`, `icons/icon-512.png`, `purpose: "any maskable"`) für volle Android-Chrome-Installierbarkeit.
+- **`sw.js`:**
+  - Versionierter Cache `einkaufsapp-shell-v1`.
+  - `install`: Precached alle App-Shell-Dateien relativ (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, `./js/categories.js`, `./js/store.js`, `./js/scanner.js`, `./js/ui.js`, `./js/app.js`, Icons).
+  - `activate`: Löscht veraltete Caches und übernimmt Kontrolle (`clients.claim()`).
+  - `fetch`:
+    - Externe Domains (insbesondere `generativelanguage.googleapis.com`) und Nicht-GET-Requests werden **niemals** gecacht (direkter Netzwerkzugriff).
+    - Same-Origin App-Shell-Requests: **Cache-First** mit Fallback auf Netzwerk (und Offline-Fallback auf `./index.html` bei Navigationen), damit die App im Supermarkt ohne Netz sofort startet.
+
+---
+
+## 11. Modul-Schnittstellen (Kurzübersicht)
+
+- **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `AT_COLLATOR`, `STARTER_CATALOG`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `compareDeAT(a, b)`.
+- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, Client-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `upsertBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteCatalogItem`), Listen-Operationen (`addListItem`, `updateListItem`, `setItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `parseBulkText(text)`, `importBulkItems(lines, target)`, `exportBackupJson()`, `importBackupJson(jsonText)`, `getApiKey()`, `setApiKey(key)`, `updateSettings(partial)`, Foto-Operationen (`saveScanPhoto`, `getScanPhotos(clientId)`, `deleteScanPhoto(id)`, `deleteScanPhotosForClient(clientId)`).
+- **`js/scanner.js`:** `prepareImageForScan(file, maxDim = 1280)`, `scanReceiptImage(base64Jpeg, apiKey, signal)`, `enrichScannedItems(rawItems, mergedCatalog, learnedCategories)`.
+- **`js/ui.js`:** Rendering-Funktionen für Header, Einkaufsliste, Auswahlliste, Suchvorschläge, Bottom-Sheets (Klienten, Artikel-Editor, Einstellungen, Bulk-Import, Scan-Vorschau, Bestätigungsdialog), Foto-Lightbox, Swipe-Binding, Undo-Snackbar, Toast-Meldungen.
+- **`js/app.js`:** Initialisierung, Zustandsbindung (`store.subscribe` → `ui.render`), Aktion-Handler, Scan-Workflow, Wake-Lock-Controller, Service-Worker-Registrierung.
+
+---
+
+## 12. Offene Designentscheidungen zur Freigabe
+
+Vor Start der Code-Implementierung bitte kurz bestätigen (oder abweichend vorgeben):
+1. **Starter-Grundkatalog:** Soll beim allerersten Start ein kompakter österreichischer Grundkatalog (~60 häufige Artikel) vorbefüllt sein, oder soll die App komplett leer starten? *(Vorschlag: vorbefüllt, jederzeit bearbeit-/löschbar.)*
+2. **Darstellung „Ausverkauft“ (`out_of_stock`):** Eigener Bereich direkt unter den offenen Kategorien (Amber `#f59e0b`, vor „Erledigt“) oder an Ort und Stelle in der jeweiligen Kategorie belassen? *(Vorschlag: eigener Abschnitt über „Erledigt“ für klaren Einkaufsfluss.)*
+3. **Links-Swipe-Verhalten:** Zweistufig (kurzer Links-Swipe = `Ausverkauft` in Amber, weiter Links-Swipe = `Entfernen` in Rot, beides mit Undo-Snackbar) oder einstufig (Links-Swipe nur `Ausverkauft`, Entfernen über Bearbeiten-Dialog)? *(Vorschlag: zweistufig mit deutlicher Farb-/Icon-Rückmeldung.)*
+4. **Gemini-Latenz:** `thinkingBudget: 0` bei `gemini-2.5-flash` verwenden, damit Zettel-Scans im Supermarkt möglichst schnell (~1–3 s) antworten? *(Vorschlag: Ja.)*
