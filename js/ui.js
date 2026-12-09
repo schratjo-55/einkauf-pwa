@@ -190,6 +190,7 @@ export function createUI(actions) {
   };
 
   let snackbarTimer = null;
+  let chipStripScrollLeft = 0;
 
   // --- Persistente Event-Listener ---
 
@@ -421,12 +422,173 @@ export function createUI(actions) {
     dom.suggestionsPopover.hidden = false;
   }
 
-  // --- Rendering: Tab 1 Einkaufsliste ---
+  // --- Rendering: Tab 1 Einkaufsliste + Swipe-Gesten ---
+
+  function attachSwipeGesture(li, rowEl, item) {
+    const LOCK_PX = 10;
+    const AXIS_RATIO = 1.3;
+    const THRESHOLD_PX = 72;
+    const MAX_PX = 128;
+
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let currentDx = 0;
+    let gestureState = 'idle'; // 'idle' | 'pending' | 'horizontal' | 'vertical'
+    let crossedThreshold = false;
+    let suppressClickUntil = 0;
+
+    function resetVisual(animate) {
+      li.classList.remove(
+        'is-swiping-right',
+        'is-swiping-left',
+        'is-threshold-right',
+        'is-threshold-left'
+      );
+      if (animate) {
+        rowEl.classList.add('is-animating');
+      } else {
+        rowEl.classList.remove('is-animating');
+      }
+      rowEl.style.transform = '';
+    }
+
+    rowEl.addEventListener(
+      'click',
+      (e) => {
+        if (Date.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true
+    );
+
+    rowEl.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('.qty-stepper')) return;
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      currentDx = 0;
+      gestureState = 'pending';
+      crossedThreshold = false;
+      rowEl.classList.remove('is-animating');
+    });
+
+    rowEl.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId || gestureState === 'idle' || gestureState === 'vertical') {
+        return;
+      }
+
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+
+      if (gestureState === 'pending') {
+        if (Math.abs(dx) < LOCK_PX && Math.abs(dy) < LOCK_PX) return;
+        if (Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) {
+          gestureState = 'horizontal';
+          try {
+            rowEl.setPointerCapture(pointerId);
+          } catch {
+            // Ignorieren, falls Pointer nicht mehr aktiv
+          }
+        } else {
+          gestureState = 'vertical';
+          return;
+        }
+      }
+
+      // Bei bereits ausverkauftem Artikel: Links-Swipe nur leicht gedämpft, keine Aktion
+      let clampedDx = dx;
+      if (item.status === 'out_of_stock' && clampedDx < 0) {
+        clampedDx = Math.max(-24, clampedDx * 0.25);
+      } else if (clampedDx > MAX_PX) {
+        clampedDx = MAX_PX + (clampedDx - MAX_PX) * 0.2;
+      } else if (clampedDx < -MAX_PX) {
+        clampedDx = -MAX_PX + (clampedDx + MAX_PX) * 0.2;
+      }
+
+      currentDx = clampedDx;
+      rowEl.style.transform = `translate3d(${clampedDx}px, 0, 0)`;
+
+      const isRight = clampedDx > 0;
+      const isLeft = clampedDx < 0 && item.status !== 'out_of_stock';
+      li.classList.toggle('is-swiping-right', isRight);
+      li.classList.toggle('is-swiping-left', isLeft);
+
+      const hitRight = clampedDx > THRESHOLD_PX;
+      const hitLeft = clampedDx < -THRESHOLD_PX && item.status !== 'out_of_stock';
+      li.classList.toggle('is-threshold-right', hitRight);
+      li.classList.toggle('is-threshold-left', hitLeft);
+
+      const nowThreshold = hitRight || hitLeft;
+      if (nowThreshold && !crossedThreshold) {
+        crossedThreshold = true;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(12);
+        }
+      } else if (!nowThreshold) {
+        crossedThreshold = false;
+      }
+    });
+
+    function finishGesture(cancelled) {
+      if (pointerId === null) return;
+      const wasHorizontal = gestureState === 'horizontal';
+      const finalDx = currentDx;
+
+      pointerId = null;
+      gestureState = 'idle';
+      currentDx = 0;
+
+      if (!wasHorizontal) return;
+      suppressClickUntil = Date.now() + 320;
+
+      if (!cancelled && finalDx > THRESHOLD_PX) {
+        resetVisual(false);
+        actions.onSwipeRight(item);
+        return;
+      }
+      if (!cancelled && finalDx < -THRESHOLD_PX && item.status !== 'out_of_stock') {
+        resetVisual(false);
+        actions.onSwipeLeft(item);
+        return;
+      }
+
+      resetVisual(true);
+    }
+
+    rowEl.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finishGesture(false);
+    });
+
+    rowEl.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finishGesture(true);
+    });
+  }
 
   function buildListRow(item) {
-    const li = el('li', 'list-row');
-    if (item.status === 'done') li.classList.add('is-done');
-    if (item.status === 'out_of_stock') li.classList.add('is-out-of-stock');
+    const li = el('li', 'swipe-item');
+
+    // Hintergrund Rechts-Swipe (Grün: Erledigt / Wieder öffnen)
+    const bgRight = el('div', 'swipe-bg swipe-bg-right');
+    bgRight.setAttribute('aria-hidden', 'true');
+    bgRight.append(
+      ICONS.check(),
+      el('span', '', item.status === 'open' ? 'Erledigt' : 'Wieder öffnen')
+    );
+
+    // Hintergrund Links-Swipe (Amber: Ausverkauft)
+    const bgLeft = el('div', 'swipe-bg swipe-bg-left');
+    bgLeft.setAttribute('aria-hidden', 'true');
+    bgLeft.append(el('span', '', 'Ausverkauft'), ICONS.warn());
+
+    const rowEl = el('div', 'list-row swipe-content');
+    if (item.status === 'done') rowEl.classList.add('is-done');
+    if (item.status === 'out_of_stock') rowEl.classList.add('is-out-of-stock');
 
     const checkBtn = el('button', 'row-check-btn');
     checkBtn.type = 'button';
@@ -463,11 +625,11 @@ export function createUI(actions) {
     }
     bodyBtn.addEventListener('click', () => actions.onOpenItemDetail(item));
 
-    li.append(checkBtn, bodyBtn);
+    rowEl.append(checkBtn, bodyBtn);
 
     if (item.status === 'done') {
       if (item.qty > 1) {
-        li.appendChild(el('span', 'done-qty-pill', `×${item.qty}`));
+        rowEl.appendChild(el('span', 'done-qty-pill', `×${item.qty}`));
       }
     } else {
       const stepper = el('div', 'qty-stepper');
@@ -485,8 +647,11 @@ export function createUI(actions) {
       incBtn.addEventListener('click', () => actions.onChangeQty(item.id, item.qty + 1));
 
       stepper.append(decBtn, qtyVal, incBtn);
-      li.appendChild(stepper);
+      rowEl.appendChild(stepper);
     }
+
+    li.append(bgRight, bgLeft, rowEl);
+    attachSwipeGesture(li, rowEl, item);
 
     return li;
   }
@@ -621,6 +786,9 @@ export function createUI(actions) {
     const strip = el('div', 'chip-strip');
     strip.setAttribute('role', 'tablist');
     strip.setAttribute('aria-label', 'Kategorie filtern');
+    strip.addEventListener('scroll', () => {
+      chipStripScrollLeft = strip.scrollLeft;
+    });
 
     const allChip = el('button', 'filter-chip', 'Alle');
     allChip.type = 'button';
@@ -670,6 +838,7 @@ export function createUI(actions) {
       empty.appendChild(actWrap);
       frag.appendChild(empty);
       dom.mainContent.replaceChildren(frag);
+      strip.scrollLeft = chipStripScrollLeft;
       return;
     }
 
@@ -683,18 +852,18 @@ export function createUI(actions) {
         mainBtn.setAttribute('aria-label', `${item.name} zur Einkaufsliste hinzufügen`);
 
         const titleLine = el('div', 'row-title-line');
-        titleLine.appendChild(el('span', 'row-name', item.name));
-
-        const onList = findListItemForCatalog(list, item);
-        if (onList) {
-          if (onList.status === 'open') {
-            titleLine.appendChild(el('span', 'row-meta-tag tag-emerald', `×${onList.qty}`));
-          } else if (onList.status === 'out_of_stock') {
-            titleLine.appendChild(el('span', 'row-meta-tag tag-warn', 'Ausverkauft'));
-          } else {
-            titleLine.appendChild(el('span', 'row-meta-tag tag-muted', 'Erledigt'));
-          }
+        if (item.source === 'override' || item.source === 'client') {
+          const titleDot = el('span', 'client-dot client-dot-sm');
+          titleDot.style.backgroundColor = activeClient.color;
+          titleDot.setAttribute(
+            'title',
+            item.source === 'override'
+              ? `Angepasst für ${activeClient.name}`
+              : `Nur für ${activeClient.name}`
+          );
+          titleLine.appendChild(titleDot);
         }
+        titleLine.appendChild(el('span', 'row-name', item.name));
         mainBtn.appendChild(titleLine);
 
         const subline = el('div', 'catalog-subline');
@@ -716,13 +885,29 @@ export function createUI(actions) {
 
         mainBtn.addEventListener('click', () => actions.onAddFromCatalog(item));
 
+        const statusWrap = el('div', 'catalog-row-status');
+        const onList = findListItemForCatalog(list, item);
+        if (onList) {
+          if (onList.status === 'open') {
+            statusWrap.appendChild(el('span', 'row-meta-tag tag-emerald', `×${onList.qty}`));
+          } else if (onList.status === 'out_of_stock') {
+            statusWrap.appendChild(el('span', 'row-meta-tag tag-warn', 'Ausverkauft'));
+          } else {
+            statusWrap.appendChild(el('span', 'row-meta-tag tag-muted', 'Erledigt'));
+          }
+        }
+
         const editBtn = el('button', 'icon-btn');
         editBtn.type = 'button';
         editBtn.setAttribute('aria-label', `${item.name} bearbeiten`);
         editBtn.appendChild(ICONS.edit());
         editBtn.addEventListener('click', () => actions.onOpenCatalogItemEditor(item));
 
-        li.append(mainBtn, editBtn);
+        if (statusWrap.childNodes.length > 0) {
+          li.append(mainBtn, statusWrap, editBtn);
+        } else {
+          li.append(mainBtn, editBtn);
+        }
         ul.appendChild(li);
       }
       frag.appendChild(ul);
@@ -749,6 +934,7 @@ export function createUI(actions) {
     }
 
     dom.mainContent.replaceChildren(frag);
+    strip.scrollLeft = chipStripScrollLeft;
   }
 
   // --- Bottom-Sheet 1: Klienten-Umschalter & Verwaltung ---
@@ -777,6 +963,13 @@ export function createUI(actions) {
           openCount === 1 ? '1 offen' : `${openCount} offen`
         );
         selectBtn.append(dot, nameSpan, countSpan);
+        if (isActive) {
+          const activeCheck = el('span', 'client-active-check');
+          activeCheck.style.color = client.color;
+          activeCheck.setAttribute('aria-label', 'Aktiver Klient');
+          activeCheck.appendChild(ICONS.check());
+          selectBtn.appendChild(activeCheck);
+        }
         selectBtn.addEventListener('click', () => {
           actions.onSelectClient(client.id);
           close();
@@ -943,7 +1136,7 @@ export function createUI(actions) {
       noteField.appendChild(noteInput);
 
       const catField = el('div', 'form-field');
-      catField.appendChild(el('label', 'form-label', 'Kategorie (Änderung wird gelernt)'));
+      catField.appendChild(el('label', 'form-label', 'Kategorie'));
       const catSelect = el('select', 'form-select');
       for (const cat of CATEGORIES) {
         const opt = el('option', '', cat.label);
@@ -951,7 +1144,19 @@ export function createUI(actions) {
         if (cat.id === item.category) opt.selected = true;
         catSelect.appendChild(opt);
       }
-      catField.appendChild(catSelect);
+      const catLearnHint = el(
+        'span',
+        'form-hint',
+        'Änderungen werden dauerhaft für diesen Artikel gelernt.'
+      );
+      catSelect.addEventListener('change', () => {
+        const catLabel = CATEGORY_MAP[catSelect.value]?.label || 'Sonstiges';
+        catLearnHint.textContent =
+          catSelect.value !== item.category
+            ? `„${catLabel}“ wird künftig automatisch für „${nameInput.value.trim() || item.name}“ gemerkt.`
+            : 'Änderungen werden dauerhaft für diesen Artikel gelernt.';
+      });
+      catField.append(catSelect, catLearnHint);
 
       // Menge
       const qtyField = el('div', 'form-row-inline');
@@ -1374,16 +1579,16 @@ export function createUI(actions) {
       }
       body.appendChild(storageCard);
 
-      const m1Hint = el('div', 'info-card');
-      m1Hint.append(
-        el('span', 'info-card-title', 'Meilenstein 1 aktiv'),
+      const m2Hint = el('div', 'info-card');
+      m2Hint.append(
+        el('span', 'info-card-title', 'Meilenstein 2 aktiv'),
         el(
           'span',
           '',
-          'Offline Service Worker, JSON-Backup, Bulk-Text-Import, Swipe-Gesten, Wake Lock und Zettel-Scan folgen in den nächsten Meilensteinen.'
+          'Offline Service Worker, Manifest/Icons, JSON-Backup, Bulk-Text-Import, Wake Lock und Zettel-Scan folgen in M3/M4.'
         )
       );
-      body.appendChild(m1Hint);
+      body.appendChild(m2Hint);
     });
   }
 

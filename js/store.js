@@ -835,6 +835,7 @@ export function updateListItem(
   const item = list.find((entry) => entry.id === itemId);
   if (!item) return null;
 
+  let categoryLearned = false;
   const cleanName = String(name ?? item.name).trim();
   if (cleanName) item.name = cleanName;
   if (qty !== undefined) {
@@ -846,6 +847,7 @@ export function updateListItem(
   if (isValidCategory(category)) {
     if (category !== item.category) {
       learnCategory(item.name, category);
+      categoryLearned = true;
     }
     item.category = category;
   }
@@ -854,7 +856,7 @@ export function updateListItem(
   }
   item.updatedAt = Date.now();
   commit();
-  return item;
+  return { item, categoryLearned };
 }
 
 export function setItemQty(itemId, newQty, clientId = state?.activeClientId) {
@@ -873,11 +875,16 @@ export function setItemStatus(itemId, status, clientId = state?.activeClientId) 
   if (status !== 'open' && status !== 'done' && status !== 'out_of_stock') return null;
   const list = getListForClient(clientId);
   const item = list.find((entry) => entry.id === itemId);
-  if (!item || item.status === status) return item;
+  if (!item) return null;
+  if (item.status === status) {
+    return { item, changed: false, previousStatus: item.status, previousList: null, clientId };
+  }
+  const previousStatus = item.status;
+  const previousList = cloneDeep(list);
   item.status = status;
   item.updatedAt = Date.now();
   commit();
-  return item;
+  return { item, changed: true, previousStatus, previousList, clientId };
 }
 
 export function removeListItem(itemId, clientId = state?.activeClientId) {

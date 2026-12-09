@@ -157,7 +157,32 @@ const actions = {
 
   onToggleItemCheck(item) {
     const nextStatus = item.status === 'open' ? 'done' : 'open';
-    store.setItemStatus(item.id, nextStatus);
+    const res = store.setItemStatus(item.id, nextStatus);
+    if (!res?.changed) return;
+    const msg =
+      nextStatus === 'done'
+        ? `„${item.name}“ abgehakt`
+        : `„${item.name}“ wieder geöffnet`;
+    ui.showSnackbar(msg, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.restoreListSnapshot(res.clientId, res.previousList),
+    });
+  },
+
+  onSwipeRight(item) {
+    actions.onToggleItemCheck(item);
+  },
+
+  onSwipeLeft(item) {
+    if (item.status === 'out_of_stock') return;
+    const res = store.setItemStatus(item.id, 'out_of_stock');
+    if (!res?.changed) return;
+    ui.showSnackbar(`„${item.name}“ als ausverkauft markiert`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.restoreListSnapshot(res.clientId, res.previousList),
+    });
   },
 
   onChangeQty(itemId, newQty) {
@@ -173,7 +198,7 @@ const actions = {
   },
 
   onSaveListItem(item, updated) {
-    store.updateListItem(item.id, {
+    const res = store.updateListItem(item.id, {
       name: updated.name,
       qty: updated.qty,
       note: updated.note,
@@ -187,6 +212,8 @@ const actions = {
         note: updated.note,
       });
       ui.showSnackbar('Artikel & Klienten-Override gespeichert', { durationMs: 2500 });
+    } else if (res?.categoryLearned) {
+      ui.showSnackbar(`Kategorie für „${updated.name}“ gemerkt`, { durationMs: 2500 });
     }
   },
 
@@ -195,6 +222,7 @@ const actions = {
     if (!result) return;
     ui.showSnackbar(`„${result.removed.name}“ entfernt`, {
       undoLabel: 'Rückgängig',
+      durationMs: 4500,
       onUndo: () => store.restoreListSnapshot(result.clientId, result.previousList),
     });
   },
@@ -204,6 +232,7 @@ const actions = {
     if (!result) return;
     ui.showSnackbar('Erledigte Artikel entfernt', {
       undoLabel: 'Rückgängig',
+      durationMs: 4500,
       onUndo: () => store.restoreListSnapshot(result.clientId, result.previousList),
     });
   },
@@ -213,6 +242,7 @@ const actions = {
     if (!result) return;
     ui.showSnackbar('Einkaufsliste geleert', {
       undoLabel: 'Rückgängig',
+      durationMs: 4500,
       onUndo: () => store.restoreListSnapshot(result.clientId, result.previousList),
     });
   },
