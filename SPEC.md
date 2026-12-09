@@ -165,7 +165,7 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
   - Aktionen zum Anlegen, Umbenennen, Farbwechsel und Löschen eines Klienten.
 - **Farbpalette (Dark-Mode-optimiert):** 8 gut unterscheidbare Farben (z. B. `#34d399`, `#60a5fa`, `#f472b6`, `#fbbf24`, `#a78bfa`, `#fb7185`, `#2dd4bf`, `#fb923c`).
 - **Löschschutz:** Der letzte verbleibende Klient kann nicht gelöscht werden. Beim Löschen eines Klienten (mit Bestätigung) werden dessen `shoppingLists[clientId]`, alle `clientCatalog`-Einträge dieses Klienten und alle zugehörigen `scanPhotos` entfernt.
-- **Erststart (Seeding):** Legt automatisch einen Standard-Klienten („Privat“, `#34d399`) sowie einen kompakten österreichischen Starter-Grundkatalog (~60 häufige Artikel) an.
+- **Erststart:** Startet mit komplett leerem Katalog und leerer Einkaufsliste — es wird lediglich automatisch ein Standard-Klient („Privat“, `#34d399`) angelegt.
 
 ---
 
@@ -308,14 +308,18 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
          }
        }
        ```
-   - **Prompt-Instruktion:** Österreichische Artikelnamen beibehalten, `qty` als positive Ganzzahl (Default `1`; Gewichts-/Packungsangaben wie `"500g"` oder `"1 Pkg."` in `note`), `category` strikt aus den 10 IDs wählen, unleserliches mit `?` in `note` markieren.
+   - **Prompt-Instruktion:** Österreichische Artikelnamen beibehalten, **durchgestrichene Einträge auf dem Zettel strikt ignorieren**, `qty` als positive Ganzzahl (Default `1`; Gewichts-/Packungsangaben wie `"500g"` oder `"1 Pkg."` in `note`), `category` strikt aus den 10 IDs wählen, unleserliches mit `?` in `note` markieren.
    - **Lokale Nachbearbeitung:** Validierung des JSON-Arrays, `qty = Math.max(1, Math.round(qty) || 1)`, Abgleich gegen `learnedCategories` (gelernte Kategorie überschreibt unsichere Zuordnung) und Katalog-Hinweise.
    - **Fehlerbehandlung:** Klare deutsche Fehlermeldungen für Offline, Timeout, 400/401/403 (ungültiger API-Key), 429 (Limit erreicht) und sonstige Netzwerk-/Parse-Fehler.
 4. **Vorschau- & Editier-Dialog:**
    - Zeigt oben ein aufklappbares Vorschaubild des gescannten Zettels (Tap öffnet Vollbild-Zoom).
    - Listet alle erkannten Artikel mit Checkbox, editierbarem Namen, `–`/`+` Menge, editierbarer Notiz und Kategorie-Select.
    - Button **„+ Artikel hinzufügen“** für ggf. übersehene Zeilen.
-   - **„Übernehmen“**: Fügt alle angehakten Artikel zur Einkaufsliste des aktiven Klienten hinzu (bei manuellem Ändern einer Kategorie wird diese in `learnedCategories` gelernt) und speichert das skalierte JPEG-`Blob` in `scanPhotos` für diesen Klienten.
+   - **Zielauswahl für markierte Artikel:** Im Vorschau-Dialog ist wählbar, ob die markierten Artikel übernommen werden in:
+     - **Nur Einkaufsliste** (Standard),
+     - **Nur Klienten-Katalog**, oder
+     - **Einkaufsliste & Klienten-Katalog** (beides).
+   - **„Übernehmen“**: Übernimmt alle angehakten Artikel in das gewählte Ziel für den aktiven Klienten (bei manuellem Ändern einer Kategorie wird diese in `learnedCategories` gelernt). Sofern Artikel auf die Einkaufsliste übernommen werden, wird das skalierte JPEG-`Blob` temporär in `scanPhotos` für diesen Klienten gespeichert.
    - **„Abbrechen“**: Verwirft Scan-Ergebnis und Foto ohne Speicherung.
 5. **Temporäre Originalfoto-Anzeige:**
    - Solange mindestens ein Foto in `scanPhotos` für `activeClientId` existiert, zeigt der Header ein Foto-/Zettel-Symbol (mit Badge bei mehreren Fotos).
@@ -348,6 +352,7 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
   2. **Scrollbarer Inhaltsbereich:**
      - **Tab „Einkaufsliste“:** Offene Artikel gruppiert nach den 10 Kategorien in fester Laufweg-Reihenfolge (leere Kategorien ausgeblendet); darunter eigener Abschnitt **Ausverkauft** (`#f59e0b` hervorgehoben); ganz unten einklappbarer Abschnitt **Erledigt (N)** (gedimmt, durchgestrichen). Jede Zeile zeigt Check-Button, Name + Notiz (Tap öffnet Detail-Sheet) und `–` `Menge` `+` (bei `qty === 1` ist `–` deaktiviert, um versehentliches Löschen zu verhindern).
      - **Tab „Auswahlliste“:** Gemergter Katalog für den aktiven Klienten mit optionalem horizontalem Kategorie-Filter-Chip-Strip. 1-Tap legt den Artikel auf die Einkaufsliste (oder erhöht Menge `+1`, mit Badge „×2 auf Liste“); Bearbeiten-Icon öffnet den Katalog-/Override-Editor. Klienten-Overrides/eigene Artikel zeigen den Farbpunkt des Klienten als dezenten Indikator.
+     - **Listen-Logik (Reaktivierung statt Duplikat):** Wird ein bereits als `done` oder `out_of_stock` vorhandener Artikel des aktiven Klienten erneut aus der Auswahlliste oder über die Eingabe-/Suchleiste hinzugefügt, wird der bestehende Eintrag auf `status: "open"` mit `qty: 1` reaktiviert (und Metadaten wie aktuelle Klienten-Notiz aktualisiert), statt ein Duplikat anzulegen. Ist der Artikel bereits `open`, wird `qty` um `+1` erhöht.
   3. **Daumenzone (unten fixiert):**
      - **Eingabe-/Suchleiste + Kamera-Button:** Filtert live den gemergten Katalog (`de-AT`) und öffnet im Einkaufslisten-Tab ein kompaktes Vorschlags-Popover direkt oberhalb des Eingabefelds (inkl. Schnell-Hinzufügen für neue Begriffe). Rechts daneben der deutlich erreichbare Kamera-Button für den Zettel-Scan.
      - **Bottom-Tabs:** Zwei große Tabs — **Einkaufsliste** (mit Badge offener Artikel) und **Auswahlliste**.
@@ -355,9 +360,9 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 ### Swipe-Gesten & Undo-Snackbar
 - Implementiert über Pointer Events mit horizontaler Achsen-Sperre (`|dx| > 10px` und `|dx| > |dy| * 1.3`, `touch-action: pan-y`), damit vertikales Scrollen flüssig bleibt.
 - **Swipe nach rechts** (> 72 px, Grün `#34d399`): Markiert offenen Artikel als `done` (bzw. setzt `done`/`out_of_stock` zurück auf `open`).
-- **Swipe nach links kurz/mittel** (72 px – 150 px, Amber `#f59e0b`): Markiert Artikel als `out_of_stock` (Ausverkauft).
-- **Swipe nach links weit** (> 150 px, Rot `#ef4444`): Entfernt den Artikel von der Einkaufsliste (visuelles Umschalten des Hintergrunds + optionales `navigator.vibrate?.(15)`).
-- **Undo-Snackbar:** Erscheint bei jeder Swipe-Aktion (und beim Löschen) für 4,5 Sekunden oberhalb der Daumenzone mit Button **„Rückgängig“**, der den exakten vorherigen Zustand wiederherstellt.
+- **Swipe nach links** (> 72 px, Amber `#f59e0b`): Einstufig — markiert Artikel als `out_of_stock` (Ausverkauft) mit Undo-Snackbar.
+- **Entfernen:** Erfolgt ausschließlich bewusst über den Löschen-Button im Artikel-Detail-Sheet (mit Undo-Snackbar), um Fehllöschungen beim Gehen im Supermarkt zu vermeiden.
+- **Undo-Snackbar:** Erscheint bei jeder Swipe-Aktion (und beim Entfernen) für 4,5 Sekunden oberhalb der Daumenzone mit Button **„Rückgängig“**, der den exakten vorherigen Zustand wiederherstellt.
 
 ### Screen Wake Lock
 - Nutzt `navigator.wakeLock?.request('screen')`.
@@ -383,13 +388,13 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
   - `activate`: Löscht veraltete Caches und übernimmt Kontrolle (`clients.claim()`).
   - `fetch`:
     - Externe Domains (insbesondere `generativelanguage.googleapis.com`) und Nicht-GET-Requests werden **niemals** gecacht (direkter Netzwerkzugriff).
-    - Same-Origin App-Shell-Requests: **Cache-First** mit Fallback auf Netzwerk (und Offline-Fallback auf `./index.html` bei Navigationen), damit die App im Supermarkt ohne Netz sofort startet.
+    - Same-Origin App-Shell-Requests: **Stale-While-Revalidate** — liefert sofort aus dem Cache und aktualisiert den Eintrag im Hintergrund aus dem Netzwerk; der Offline-Fallback auf den Cache (bzw. `./index.html` bei Navigationen) bleibt vollständig erhalten.
 
 ---
 
 ## 11. Modul-Schnittstellen (Kurzübersicht)
 
-- **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `AT_COLLATOR`, `STARTER_CATALOG`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `compareDeAT(a, b)`.
+- **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `AT_COLLATOR`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `compareDeAT(a, b)`.
 - **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, Client-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `upsertBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteCatalogItem`), Listen-Operationen (`addListItem`, `updateListItem`, `setItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `parseBulkText(text)`, `importBulkItems(lines, target)`, `exportBackupJson()`, `importBackupJson(jsonText)`, `getApiKey()`, `setApiKey(key)`, `updateSettings(partial)`, Foto-Operationen (`saveScanPhoto`, `getScanPhotos(clientId)`, `deleteScanPhoto(id)`, `deleteScanPhotosForClient(clientId)`).
 - **`js/scanner.js`:** `prepareImageForScan(file, maxDim = 1280)`, `scanReceiptImage(base64Jpeg, apiKey, signal)`, `enrichScannedItems(rawItems, mergedCatalog, learnedCategories)`.
 - **`js/ui.js`:** Rendering-Funktionen für Header, Einkaufsliste, Auswahlliste, Suchvorschläge, Bottom-Sheets (Klienten, Artikel-Editor, Einstellungen, Bulk-Import, Scan-Vorschau, Bestätigungsdialog), Foto-Lightbox, Swipe-Binding, Undo-Snackbar, Toast-Meldungen.
@@ -397,10 +402,9 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 
 ---
 
-## 12. Offene Designentscheidungen zur Freigabe
+## 12. Getroffene Designentscheidungen (Freigegeben)
 
-Vor Start der Code-Implementierung bitte kurz bestätigen (oder abweichend vorgeben):
-1. **Starter-Grundkatalog:** Soll beim allerersten Start ein kompakter österreichischer Grundkatalog (~60 häufige Artikel) vorbefüllt sein, oder soll die App komplett leer starten? *(Vorschlag: vorbefüllt, jederzeit bearbeit-/löschbar.)*
-2. **Darstellung „Ausverkauft“ (`out_of_stock`):** Eigener Bereich direkt unter den offenen Kategorien (Amber `#f59e0b`, vor „Erledigt“) oder an Ort und Stelle in der jeweiligen Kategorie belassen? *(Vorschlag: eigener Abschnitt über „Erledigt“ für klaren Einkaufsfluss.)*
-3. **Links-Swipe-Verhalten:** Zweistufig (kurzer Links-Swipe = `Ausverkauft` in Amber, weiter Links-Swipe = `Entfernen` in Rot, beides mit Undo-Snackbar) oder einstufig (Links-Swipe nur `Ausverkauft`, Entfernen über Bearbeiten-Dialog)? *(Vorschlag: zweistufig mit deutlicher Farb-/Icon-Rückmeldung.)*
-4. **Gemini-Latenz:** `thinkingBudget: 0` bei `gemini-2.5-flash` verwenden, damit Zettel-Scans im Supermarkt möglichst schnell (~1–3 s) antworten? *(Vorschlag: Ja.)*
+1. **Starter-Grundkatalog:** App startet komplett leer — beim Erststart wird lediglich der Standard-Klient „Privat“ (`#34d399`) angelegt.
+2. **Darstellung „Ausverkauft“ (`out_of_stock`):** Eigener Amber-Abschnitt (`#f59e0b`) direkt unter den offenen Kategorien und über „Erledigt“.
+3. **Links-Swipe-Verhalten:** Einstufig (`out_of_stock` in Amber mit Undo-Snackbar); das Entfernen erfolgt ausschließlich über den Löschen-Button im Artikel-Detail-Sheet, um Fehllöschungen beim Gehen zu vermeiden.
+4. **Gemini-Latenz:** `thinkingBudget: 0` bei `gemini-2.5-flash` für schnelle Scan-Antwortzeiten.
