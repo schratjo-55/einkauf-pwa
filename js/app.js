@@ -496,8 +496,8 @@ async function bootstrap() {
   photoFileInput = document.getElementById('photo-file-input');
   photoViewer = createPhotoViewer({
     rootEl: document.getElementById('photo-viewer-root'),
-    onUpdateStrokes(photoId, strokes) {
-      store.updateScanPhotoStrokes(photoId, strokes);
+    onUpdateMarkers(photoId, markers) {
+      store.updateScanPhotoMarkers(photoId, markers);
     },
     onRequestAddPhoto() {
       triggerPhotoPicker();

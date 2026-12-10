@@ -507,32 +507,45 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
 
 // --- Pure Foto-Zettel- & Kaskaden-Helfer ---
 
-export const DEFAULT_STROKE_WIDTH_RATIO = 0.025;
-
 function clamp01(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0;
   return Math.min(1, Math.max(0, n));
 }
 
-export function normalizePhotoStrokes(strokes) {
-  if (!Array.isArray(strokes)) return [];
+export function normalizePhotoMarkers(markers) {
+  if (!Array.isArray(markers)) return [];
   const result = [];
-  for (const stroke of strokes) {
-    if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) continue;
-    const points = [];
-    for (const pt of stroke.points) {
-      if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) continue;
-      points.push({ x: clamp01(pt.x), y: clamp01(pt.y) });
-    }
-    if (points.length === 0) continue;
-    const wr = Number(stroke.widthRatio);
+  for (const m of markers) {
+    if (!m || typeof m !== 'object') continue;
+    if (!Number.isFinite(Number(m.x)) || !Number.isFinite(Number(m.y))) continue;
+    const id =
+      typeof m.id === 'string' && m.id.trim().length > 0 ? m.id.trim() : createId('mk');
     result.push({
-      points,
-      widthRatio: Number.isFinite(wr) && wr > 0 && wr <= 0.2 ? wr : DEFAULT_STROKE_WIDTH_RATIO,
+      id,
+      x: clamp01(m.x),
+      y: clamp01(m.y),
     });
   }
   return result;
+}
+
+/**
+ * Abwärtskompatible Normalisierung eines scanPhotos-Datensatzes:
+ * Alt-Daten ohne markers (oder mit altem strokes-Feld) erhalten sauber markers: [].
+ */
+export function normalizePhotoRecord(rec) {
+  if (!rec || typeof rec !== 'object') return null;
+  return {
+    id: rec.id,
+    clientId: rec.clientId,
+    shopId: rec.shopId || DEFAULT_SHOP_ID,
+    blob: rec.blob,
+    width: Math.max(1, Math.round(Number(rec.width) || 1)),
+    height: Math.max(1, Math.round(Number(rec.height) || 1)),
+    markers: normalizePhotoMarkers(rec.markers),
+    createdAt: rec.createdAt || 0,
+  };
 }
 
 export function filterPhotosForShop(records, clientId, shopId = DEFAULT_SHOP_ID) {
@@ -545,6 +558,8 @@ export function filterPhotosForShop(records, clientId, shopId = DEFAULT_SHOP_ID)
         rec.clientId === clientId &&
         (rec.shopId || DEFAULT_SHOP_ID) === targetShop
     )
+    .map((rec) => normalizePhotoRecord(rec))
+    .filter(Boolean)
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 
@@ -702,7 +717,7 @@ export function saveScanPhoto({
   blob,
   width,
   height,
-  strokes = [],
+  markers = [],
 }) {
   if (!db || !clientId || !blob) {
     return Promise.reject(new Error('Ungültige Foto-Daten.'));
@@ -715,7 +730,7 @@ export function saveScanPhoto({
     blob,
     width: Math.max(1, Math.round(Number(width) || 1)),
     height: Math.max(1, Math.round(Number(height) || 1)),
-    strokes: normalizePhotoStrokes(strokes),
+    markers: normalizePhotoMarkers(markers),
     createdAt: Date.now(),
   };
 
@@ -742,18 +757,21 @@ export async function getScanPhotosForShop(
   return filterPhotosForShop(allClientPhotos, clientId, shopId || DEFAULT_SHOP_ID);
 }
 
-export function updateScanPhotoStrokes(photoId, strokes) {
+export function updateScanPhotoMarkers(photoId, markers) {
   if (!db || !photoId) return Promise.resolve(null);
-  const cleanStrokes = normalizePhotoStrokes(strokes);
+  const cleanMarkers = normalizePhotoMarkers(markers);
   const op = photoWriteQueue.then(async () => {
     const existing = await idbGet(STORE_SCAN_PHOTOS, photoId);
     if (!existing) return null;
-    existing.strokes = cleanStrokes;
+    existing.markers = cleanMarkers;
+    if ('strokes' in existing) {
+      delete existing.strokes;
+    }
     await idbPut(STORE_SCAN_PHOTOS, undefined, existing);
-    return existing;
+    return normalizePhotoRecord(existing);
   });
   photoWriteQueue = op.catch((err) => {
-    console.error('Fehler beim Speichern der Markierungen:', err);
+    console.error('Fehler beim Speichern der Häkchen-Pins:', err);
   });
   return op;
 }

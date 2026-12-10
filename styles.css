@@ -1663,8 +1663,8 @@ select:focus-visible {
   cursor: grab;
 }
 
-.pv-stage.is-draw-mode {
-  cursor: crosshair;
+.pv-stage.is-mark-mode {
+  cursor: pointer;
 }
 
 .pv-canvas-layer {
@@ -1687,12 +1687,36 @@ select:focus-visible {
   -webkit-user-drag: none;
 }
 
-.pv-draw-canvas {
+.pv-marker-layer {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
   pointer-events: none;
+}
+
+.pv-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background-color: #34d399;
+  color: #ffffff;
+  border: 1.5px solid rgba(11, 13, 14, 0.88);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.pv-pin-check-svg {
+  width: 68%;
+  height: 68%;
+  display: block;
+}
+
+.pv-pin.is-dragging {
+  transform: translate(-50%, -50%) scale(1.22);
+  box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.42), 0 4px 14px rgba(0, 0, 0, 0.72);
+  z-index: 3;
 }
 
 .pv-toolbar {

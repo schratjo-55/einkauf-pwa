@@ -2,19 +2,38 @@
  * Offline-Foto-Zettel-Viewer (100 % lokal):
  * - Clientseitige Canvas-Skalierung (max. 1600 px JPEG, Qualität 0.82)
  * - Vollbild-Viewer mit Pinch-to-Zoom (1x–4x), Doppeltipp (1x <-> 2.5x), Panning
- * - Synchron skaliertes Textmarker-Canvas (rgba(52, 211, 153, 0.52), normalisierte 0.0–1.0 Koordinaten)
+ * - Setzbare & verschiebbare Häkchen-Pins (#34d399, weißes ✓, normalisierte 0.0–1.0 Koordinaten)
+ * - Snapshot-Undo für Setzen, Verschieben, Entfernen & Leeren
  * - Sauberes URL.revokeObjectURL(...) beim Seitenwechsel & Schließen
  */
 
 export const MAX_PHOTO_DIM = 1600;
 export const JPEG_QUALITY = 0.82;
-export const HIGHLIGHTER_COLOR = 'rgba(52, 211, 153, 0.52)';
-export const DEFAULT_STROKE_WIDTH_RATIO = 0.025;
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 4;
 export const DOUBLE_TAP_ZOOM = 2.5;
 
-// --- Pure, in Node testbare Geometrie- & Stroke-Funktionen ---
+export const PIN_WIDTH_RATIO = 0.045;
+export const PIN_MIN_PX = 14;
+export const PIN_MAX_PX = 34;
+export const PIN_HIT_RADIUS_PX = 22;
+export const PIN_DRAG_THRESHOLD_PX = 6;
+export const MAX_UNDO_DEPTH = 50;
+
+// --- Pure, in Node testbare Geometrie-, Hit-Testing-, Marker- & Undo-Funktionen ---
+
+function clamp01(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(0, n));
+}
+
+function createMarkerId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `mk_${crypto.randomUUID()}`;
+  }
+  return `mk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
 
 export function computeScaledDimensions(srcWidth, srcHeight, maxDim = MAX_PHOTO_DIM) {
   const w = Math.max(1, Math.round(Number(srcWidth) || 1));
@@ -30,20 +49,31 @@ export function computeScaledDimensions(srcWidth, srcHeight, maxDim = MAX_PHOTO_
   };
 }
 
+export function computePinDiameterPx(baseImageWidth) {
+  const w = Math.max(1, Number(baseImageWidth) || 1);
+  return Math.min(PIN_MAX_PX, Math.max(PIN_MIN_PX, w * PIN_WIDTH_RATIO));
+}
+
+export function isClientPointInsideLayer(clientX, clientY, layerRect, tolerance = 0.015) {
+  if (!layerRect || layerRect.width <= 0 || layerRect.height <= 0) return false;
+  const rawX = (clientX - layerRect.left) / layerRect.width;
+  const rawY = (clientY - layerRect.top) / layerRect.height;
+  return (
+    rawX >= -tolerance &&
+    rawX <= 1 + tolerance &&
+    rawY >= -tolerance &&
+    rawY <= 1 + tolerance
+  );
+}
+
 export function clientToNormalized(clientX, clientY, layerRect) {
   if (!layerRect || layerRect.width <= 0 || layerRect.height <= 0) return null;
   const rawX = (clientX - layerRect.left) / layerRect.width;
   const rawY = (clientY - layerRect.top) / layerRect.height;
   return {
-    x: Math.min(1, Math.max(0, rawX)),
-    y: Math.min(1, Math.max(0, rawY)),
+    x: clamp01(rawX),
+    y: clamp01(rawY),
   };
-}
-
-export function normalizedToCanvas(nx, ny, canvasWidth, canvasHeight) {
-  const x = Math.min(1, Math.max(0, Number(nx) || 0)) * canvasWidth;
-  const y = Math.min(1, Math.max(0, Number(ny) || 0)) * canvasHeight;
-  return { x, y };
 }
 
 export function clampPan(tx, ty, scale, baseW, baseH, stageW, stageH) {
@@ -85,27 +115,86 @@ export function zoomAroundPoint(view, targetScale, focalX, focalY, baseW, baseH,
   };
 }
 
-export function appendPointToStroke(stroke, point, minDist = 0.0025) {
-  if (!stroke || !point) return false;
-  const x = Math.min(1, Math.max(0, Number(point.x) || 0));
-  const y = Math.min(1, Math.max(0, Number(point.y) || 0));
-  const pts = stroke.points;
-  if (pts.length > 0) {
-    const last = pts[pts.length - 1];
-    const dist = Math.hypot(x - last.x, y - last.y);
-    if (dist < minDist) return false;
+/**
+ * Hit-Testing in Bildschirmkoordinaten: findet den nächstgelegenen Pin innerhalb hitRadiusPx.
+ */
+export function findMarkerAtClientPoint(
+  markers,
+  clientX,
+  clientY,
+  layerRect,
+  hitRadiusPx = PIN_HIT_RADIUS_PX
+) {
+  if (!Array.isArray(markers) || !layerRect || layerRect.width <= 0 || layerRect.height <= 0) {
+    return null;
   }
-  pts.push({ x, y });
-  return true;
+  let best = null;
+  let bestDist = Infinity;
+
+  for (const m of markers) {
+    if (!m) continue;
+    const px = layerRect.left + m.x * layerRect.width;
+    const py = layerRect.top + m.y * layerRect.height;
+    const dist = Math.hypot(clientX - px, clientY - py);
+    if (dist <= hitRadiusPx && dist < bestDist) {
+      bestDist = dist;
+      best = m;
+    }
+  }
+  return best;
 }
 
-export function popLastStroke(strokes) {
-  if (!Array.isArray(strokes) || strokes.length === 0) return [];
-  return strokes.slice(0, -1);
+export function addMarker(markers, point, id = createMarkerId()) {
+  const list = Array.isArray(markers) ? markers : [];
+  if (!point) return [...list];
+  return [
+    ...list,
+    {
+      id,
+      x: clamp01(point.x),
+      y: clamp01(point.y),
+    },
+  ];
 }
 
-export function clearAllStrokes() {
+export function moveMarker(markers, markerId, point) {
+  if (!Array.isArray(markers) || !markerId || !point) return Array.isArray(markers) ? [...markers] : [];
+  const nx = clamp01(point.x);
+  const ny = clamp01(point.y);
+  return markers.map((m) => (m.id === markerId ? { ...m, x: nx, y: ny } : m));
+}
+
+export function removeMarker(markers, markerId) {
+  if (!Array.isArray(markers)) return [];
+  return markers.filter((m) => m.id !== markerId);
+}
+
+export function clearAllMarkers() {
   return [];
+}
+
+function cloneMarkers(markers) {
+  if (!Array.isArray(markers)) return [];
+  return markers.map((m) => ({ id: m.id, x: m.x, y: m.y }));
+}
+
+export function pushMarkerHistory(historyStack, previousMarkers, maxDepth = MAX_UNDO_DEPTH) {
+  const next = Array.isArray(historyStack) ? [...historyStack, cloneMarkers(previousMarkers)] : [cloneMarkers(previousMarkers)];
+  if (next.length > maxDepth) {
+    return next.slice(next.length - maxDepth);
+  }
+  return next;
+}
+
+export function popMarkerHistory(historyStack) {
+  if (!Array.isArray(historyStack) || historyStack.length === 0) {
+    return { snapshot: null, nextHistory: [] };
+  }
+  const snapshot = cloneMarkers(historyStack[historyStack.length - 1]);
+  return {
+    snapshot,
+    nextHistory: historyStack.slice(0, -1),
+  };
 }
 
 // --- Clientseitige Canvas-Skalierung (EXIF-korrekt via createImageBitmap) ---
@@ -222,10 +311,18 @@ const PV_ICONS = {
       { tag: 'circle', cx: '11', cy: '11', r: '6.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' },
       { d: 'M20 20l-4-4M11 8v6M8 11h6', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' },
     ]),
-  marker: () =>
+  checkCircle: () =>
     svgIcon([
-      { d: 'M15.5 4.5l4 4L9 19l-5 1 1-5L15.5 4.5z', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linejoin': 'round' },
+      { tag: 'circle', cx: '12', cy: '12', r: '8.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' },
+      { d: 'M8.5 12.5l2.5 2.5 4.8-5.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
     ]),
+  pinCheck: () =>
+    svgIcon(
+      [
+        { d: 'M5.5 12.5l4.2 4.2L18.8 7.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '3.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      ],
+      'pv-pin-check-svg'
+    ),
   undo: () =>
     svgIcon([
       { d: 'M9 7H4v5M4 12a8 8 0 1 1 2.3 5.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
@@ -253,7 +350,7 @@ function el(tag, className, text) {
 
 export function createPhotoViewer({
   rootEl,
-  onUpdateStrokes,
+  onUpdateMarkers,
   onRequestAddPhoto,
   onDeletePhoto,
   onClose,
@@ -262,23 +359,28 @@ export function createPhotoViewer({
   let photos = [];
   let currentIndex = 0;
   let headerTitle = 'Foto-Zettel';
-  let mode = 'read'; // 'read' | 'draw'
+  let mode = 'read'; // 'read' | 'mark'
   let activeObjectUrl = null;
+
+  // Per-photo Undo-Stack (Snapshots von markers[])
+  const undoMap = new Map();
 
   // Layout & Transform State
   let stageW = 0;
   let stageH = 0;
   let baseW = 0;
   let baseH = 0;
+  let pinDiameter = 18;
   let view = { scale: 1, tx: 0, ty: 0 };
 
-  // Confirmation states (reset on page change / mode change / close)
+  // Confirmation states
   let armedClear = false;
   let armedDelete = false;
   let armTimer = null;
 
   // Gesture State
   const activePointers = new Map();
+  let wasPinching = false;
   let lastTapTime = 0;
   let lastTapX = 0;
   let lastTapY = 0;
@@ -289,10 +391,8 @@ export function createPhotoViewer({
   let pinchStartScale = 1;
   let pinchLastMidX = 0;
   let pinchLastMidY = 0;
-  let currentStroke = null;
-  let strokeStartTime = 0;
+  let markSession = null;
 
-  // DOM refs (built once on first open)
   let dom = null;
 
   function clearArmed() {
@@ -331,6 +431,16 @@ export function createPhotoViewer({
     return photos[idx] || null;
   }
 
+  function getUndoStack(photoId) {
+    return undoMap.get(photoId) || [];
+  }
+
+  function pushUndoForCurrent(previousMarkers) {
+    const photo = getCurrentPhoto();
+    if (!photo) return;
+    undoMap.set(photo.id, pushMarkerHistory(getUndoStack(photo.id), previousMarkers));
+  }
+
   function applyTransform(animate = false) {
     if (!dom?.layer) return;
     dom.layer.classList.toggle('is-animating', animate);
@@ -344,6 +454,27 @@ export function createPhotoViewer({
     }
   }
 
+  function renderMarkers() {
+    const photo = getCurrentPhoto();
+    if (!photo || !dom?.markerLayer) return;
+
+    const frag = document.createDocumentFragment();
+    const sizeStr = `${pinDiameter.toFixed(1)}px`;
+
+    for (const marker of photo.markers || []) {
+      const pin = el('div', 'pv-pin');
+      pin.dataset.markerId = marker.id;
+      pin.style.left = `${marker.x * 100}%`;
+      pin.style.top = `${marker.y * 100}%`;
+      pin.style.width = sizeStr;
+      pin.style.height = sizeStr;
+      pin.appendChild(PV_ICONS.pinCheck());
+      frag.appendChild(pin);
+    }
+
+    dom.markerLayer.replaceChildren(frag);
+  }
+
   function fitStageAndReset(animate = false) {
     const photo = getCurrentPhoto();
     if (!photo || !dom?.stage || !dom?.layer) return;
@@ -355,6 +486,7 @@ export function createPhotoViewer({
     const fitScale = Math.min(stageW / photo.width, stageH / photo.height);
     baseW = photo.width * fitScale;
     baseH = photo.height * fitScale;
+    pinDiameter = computePinDiameterPx(baseW);
 
     dom.layer.style.width = `${baseW}px`;
     dom.layer.style.height = `${baseH}px`;
@@ -362,77 +494,30 @@ export function createPhotoViewer({
     const centered = clampPan(0, 0, 1, baseW, baseH, stageW, stageH);
     view = { scale: 1, tx: centered.tx, ty: centered.ty };
     applyTransform(animate);
-  }
-
-  function redrawCanvas() {
-    const photo = getCurrentPhoto();
-    if (!photo || !dom?.canvas) return;
-    const canvas = dom.canvas;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = HIGHLIGHTER_COLOR;
-
-    const listToDraw = currentStroke
-      ? [...(photo.strokes || []), currentStroke]
-      : photo.strokes || [];
-
-    for (const stroke of listToDraw) {
-      if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) continue;
-      const lineW = Math.max(
-        3,
-        (stroke.widthRatio || DEFAULT_STROKE_WIDTH_RATIO) * canvas.width
-      );
-      ctx.lineWidth = lineW;
-      ctx.beginPath();
-      const p0 = normalizedToCanvas(
-        stroke.points[0].x,
-        stroke.points[0].y,
-        canvas.width,
-        canvas.height
-      );
-      ctx.moveTo(p0.x, p0.y);
-      if (stroke.points.length === 1) {
-        ctx.lineTo(p0.x + 0.01, p0.y + 0.01);
-      } else {
-        for (let i = 1; i < stroke.points.length; i += 1) {
-          const p = normalizedToCanvas(
-            stroke.points[i].x,
-            stroke.points[i].y,
-            canvas.width,
-            canvas.height
-          );
-          ctx.lineTo(p.x, p.y);
-        }
-      }
-      ctx.stroke();
-    }
+    renderMarkers();
   }
 
   function updateToolbarState() {
     if (!dom) return;
     const photo = getCurrentPhoto();
-    const hasStrokes = Boolean(photo && Array.isArray(photo.strokes) && photo.strokes.length > 0);
+    const hasMarkers = Boolean(photo && Array.isArray(photo.markers) && photo.markers.length > 0);
+    const hasUndo = Boolean(photo && getUndoStack(photo.id).length > 0);
 
     dom.readBtn.classList.toggle('is-active', mode === 'read');
-    dom.drawBtn.classList.toggle('is-active', mode === 'draw');
+    dom.markBtn.classList.toggle('is-active', mode === 'mark');
     dom.readBtn.setAttribute('aria-pressed', String(mode === 'read'));
-    dom.drawBtn.setAttribute('aria-pressed', String(mode === 'draw'));
-    dom.stage.classList.toggle('is-draw-mode', mode === 'draw');
+    dom.markBtn.setAttribute('aria-pressed', String(mode === 'mark'));
+    dom.stage.classList.toggle('is-mark-mode', mode === 'mark');
 
-    dom.undoBtn.disabled = !hasStrokes;
-    dom.clearBtn.disabled = !hasStrokes;
+    dom.undoBtn.disabled = !hasUndo;
+    dom.clearBtn.disabled = !hasMarkers;
     dom.clearBtn.classList.toggle('is-armed', armedClear);
-    dom.clearLabel.textContent = armedClear ? 'Sicher?' : 'Leeren';
+    dom.clearLabel.textContent = armedClear ? 'Sicher?' : 'Alle entf.';
 
     dom.deleteBtn.disabled = !photo;
     dom.deleteBtn.classList.toggle('is-armed', armedDelete);
     dom.deleteLabel.textContent = armedDelete ? 'Sicher?' : 'Löschen';
 
-    // Seiten-Navigation
     const multi = photos.length > 1;
     dom.pageNav.hidden = !multi;
     if (multi) {
@@ -442,10 +527,26 @@ export function createPhotoViewer({
     }
   }
 
+  function cancelMarkSession() {
+    if (!markSession) return;
+    if (markSession.isDragging && markSession.hitMarker && markSession.originalPos && dom?.markerLayer) {
+      const pinEl = dom.markerLayer.querySelector(
+        `[data-marker-id="${CSS.escape(markSession.hitMarker.id)}"]`
+      );
+      if (pinEl) {
+        pinEl.classList.remove('is-dragging');
+        pinEl.style.left = `${markSession.originalPos.x * 100}%`;
+        pinEl.style.top = `${markSession.originalPos.y * 100}%`;
+      }
+    }
+    markSession = null;
+  }
+
   function loadCurrentPhoto() {
     clearArmed();
-    currentStroke = null;
+    cancelMarkSession();
     activePointers.clear();
+    wasPinching = false;
     revokeCurrentUrl();
 
     const photo = getCurrentPhoto();
@@ -455,14 +556,10 @@ export function createPhotoViewer({
     }
 
     dom.titleEl.textContent = headerTitle;
-    dom.canvas.width = photo.width;
-    dom.canvas.height = photo.height;
-
     activeObjectUrl = URL.createObjectURL(photo.blob);
     dom.img.src = activeObjectUrl;
 
     fitStageAndReset(false);
-    redrawCanvas();
     updateToolbarState();
   }
 
@@ -479,12 +576,14 @@ export function createPhotoViewer({
     const fitScale = Math.min(stageW / photo.width, stageH / photo.height);
     baseW = photo.width * fitScale;
     baseH = photo.height * fitScale;
+    pinDiameter = computePinDiameterPx(baseW);
     dom.layer.style.width = `${baseW}px`;
     dom.layer.style.height = `${baseH}px`;
 
     const clamped = clampPan(view.tx, view.ty, prevScale, baseW, baseH, stageW, stageH);
     view = { scale: prevScale, tx: clamped.tx, ty: clamped.ty };
     applyTransform(false);
+    renderMarkers();
   }
 
   function buildDom() {
@@ -542,8 +641,9 @@ export function createPhotoViewer({
     const img = el('img', 'pv-image');
     img.alt = 'Einkaufszettel';
     img.draggable = false;
-    const canvas = el('canvas', 'pv-draw-canvas');
-    layer.append(img, canvas);
+    const markerLayer = el('div', 'pv-marker-layer');
+    markerLayer.setAttribute('aria-hidden', 'true');
+    layer.append(img, markerLayer);
     stage.appendChild(layer);
 
     // Bottom Toolbar (einhandbedienbar)
@@ -555,19 +655,20 @@ export function createPhotoViewer({
     readBtn.append(PV_ICONS.zoom(), el('span', '', 'Lesen / Zoomen'));
     readBtn.addEventListener('click', () => {
       mode = 'read';
+      cancelMarkSession();
       clearArmed();
       updateToolbarState();
     });
 
-    const drawBtn = el('button', 'pv-mode-btn');
-    drawBtn.type = 'button';
-    drawBtn.append(PV_ICONS.marker(), el('span', '', 'Abstreichen'));
-    drawBtn.addEventListener('click', () => {
-      mode = 'draw';
+    const markBtn = el('button', 'pv-mode-btn');
+    markBtn.type = 'button';
+    markBtn.append(PV_ICONS.checkCircle(), el('span', '', 'Abhaken'));
+    markBtn.addEventListener('click', () => {
+      mode = 'mark';
       clearArmed();
       updateToolbarState();
     });
-    modeSwitch.append(readBtn, drawBtn);
+    modeSwitch.append(readBtn, markBtn);
 
     const actionRow = el('div', 'pv-action-row');
 
@@ -576,30 +677,34 @@ export function createPhotoViewer({
     undoBtn.append(PV_ICONS.undo(), el('span', '', 'Rückgängig'));
     undoBtn.addEventListener('click', () => {
       const photo = getCurrentPhoto();
-      if (!photo || !photo.strokes?.length) return;
+      if (!photo) return;
+      const { snapshot, nextHistory } = popMarkerHistory(getUndoStack(photo.id));
+      if (!snapshot) return;
       clearArmed();
-      photo.strokes = popLastStroke(photo.strokes);
-      redrawCanvas();
+      undoMap.set(photo.id, nextHistory);
+      photo.markers = snapshot;
+      renderMarkers();
       updateToolbarState();
-      onUpdateStrokes(photo.id, photo.strokes);
+      onUpdateMarkers(photo.id, photo.markers);
     });
 
     const clearBtn = el('button', 'pv-action-btn');
     clearBtn.type = 'button';
-    const clearLabel = el('span', '', 'Leeren');
+    const clearLabel = el('span', '', 'Alle entf.');
     clearBtn.append(PV_ICONS.clear(), clearLabel);
     clearBtn.addEventListener('click', () => {
       const photo = getCurrentPhoto();
-      if (!photo || !photo.strokes?.length) return;
+      if (!photo || !photo.markers?.length) return;
       if (!armedClear) {
         armWithTimeout('clear');
         return;
       }
       clearArmed();
-      photo.strokes = clearAllStrokes();
-      redrawCanvas();
+      pushUndoForCurrent(photo.markers);
+      photo.markers = clearAllMarkers();
+      renderMarkers();
       updateToolbarState();
-      onUpdateStrokes(photo.id, photo.strokes);
+      onUpdateMarkers(photo.id, photo.markers);
     });
 
     const addPhotoBtn = el('button', 'pv-action-btn pv-action-accent');
@@ -622,6 +727,7 @@ export function createPhotoViewer({
         return;
       }
       clearArmed();
+      undoMap.delete(photo.id);
       onDeletePhoto(photo.id);
     });
 
@@ -640,9 +746,9 @@ export function createPhotoViewer({
       stage,
       layer,
       img,
-      canvas,
+      markerLayer,
       readBtn,
-      drawBtn,
+      markBtn,
       undoBtn,
       clearBtn,
       clearLabel,
@@ -676,12 +782,10 @@ export function createPhotoViewer({
       }
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+      // 2-Finger Pinch-to-Zoom & Panning in BEIDEN Modi zulassen
       if (activePointers.size === 2) {
-        // Wenn gerade erst ein versehentlicher Kurz-Strich im Draw-Modus begann, abbrechen
-        if (currentStroke && Date.now() - strokeStartTime < 180) {
-          currentStroke = null;
-          redrawCanvas();
-        }
+        cancelMarkSession();
+        wasPinching = true;
         const m = getPinchMetrics();
         pinchStartDist = Math.max(1, m.dist);
         pinchStartScale = view.scale;
@@ -691,26 +795,36 @@ export function createPhotoViewer({
         return;
       }
 
-      if (activePointers.size === 1) {
+      if (activePointers.size === 1 && !wasPinching) {
         dragStartX = e.clientX;
         dragStartY = e.clientY;
         dragMoved = false;
 
-        if (mode === 'draw') {
-          const rect = dom.layer.getBoundingClientRect();
-          const rawX = (e.clientX - rect.left) / rect.width;
-          const rawY = (e.clientY - rect.top) / rect.height;
-          if (rawX >= -0.02 && rawX <= 1.02 && rawY >= -0.02 && rawY <= 1.02) {
-            const norm = clientToNormalized(e.clientX, e.clientY, rect);
-            if (norm) {
-              currentStroke = {
-                points: [norm],
-                widthRatio: DEFAULT_STROKE_WIDTH_RATIO,
-              };
-              strokeStartTime = Date.now();
-              redrawCanvas();
-            }
-          }
+        if (mode === 'mark') {
+          const photo = getCurrentPhoto();
+          if (!photo) return;
+          const layerRect = dom.layer.getBoundingClientRect();
+          const effectiveHitRadius = Math.max(
+            PIN_HIT_RADIUS_PX,
+            (pinDiameter * view.scale) / 2 + 4
+          );
+          const hitMarker = findMarkerAtClientPoint(
+            photo.markers,
+            e.clientX,
+            e.clientY,
+            layerRect,
+            effectiveHitRadius
+          );
+          markSession = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            hitMarker,
+            originalPos: hitMarker ? { x: hitMarker.x, y: hitMarker.y } : null,
+            livePos: hitMarker ? { x: hitMarker.x, y: hitMarker.y } : null,
+            isDragging: false,
+            movedOverThreshold: false,
+          };
         }
       }
     });
@@ -729,7 +843,6 @@ export function createPhotoViewer({
         const focalY = m.midY - stageRect.top;
         const targetScale = pinchStartScale * (m.dist / pinchStartDist);
 
-        // Erst verschieben um Midpoint-Delta, dann um Fokuspunkt skalieren
         const panned = {
           scale: view.scale,
           tx: view.tx + (m.midX - pinchLastMidX),
@@ -752,16 +865,31 @@ export function createPhotoViewer({
         return;
       }
 
-      if (activePointers.size === 1) {
-        if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) > 6) {
+      if (activePointers.size === 1 && !wasPinching) {
+        const distFromStart = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY);
+        if (distFromStart > PIN_DRAG_THRESHOLD_PX) {
           dragMoved = true;
         }
 
-        if (mode === 'draw' && currentStroke) {
-          const rect = dom.layer.getBoundingClientRect();
-          const norm = clientToNormalized(e.clientX, e.clientY, rect);
-          if (norm && appendPointToStroke(currentStroke, norm)) {
-            redrawCanvas();
+        if (mode === 'mark' && markSession && markSession.pointerId === e.pointerId) {
+          if (distFromStart > PIN_DRAG_THRESHOLD_PX) {
+            markSession.movedOverThreshold = true;
+            if (markSession.hitMarker) {
+              markSession.isDragging = true;
+              const layerRect = dom.layer.getBoundingClientRect();
+              const norm = clientToNormalized(e.clientX, e.clientY, layerRect);
+              if (norm) {
+                markSession.livePos = norm;
+                const pinEl = dom.markerLayer.querySelector(
+                  `[data-marker-id="${CSS.escape(markSession.hitMarker.id)}"]`
+                );
+                if (pinEl) {
+                  pinEl.classList.add('is-dragging');
+                  pinEl.style.left = `${norm.x * 100}%`;
+                  pinEl.style.top = `${norm.y * 100}%`;
+                }
+              }
+            }
           }
           return;
         }
@@ -787,24 +915,46 @@ export function createPhotoViewer({
       if (!activePointers.has(e.pointerId)) return;
       activePointers.delete(e.pointerId);
 
-      // Strich abschließen & sofort in IndexedDB speichern
-      if (mode === 'draw' && currentStroke && activePointers.size === 0) {
+      // Modus „Abhaken“: Pin setzen, verschieben oder per Tap entfernen
+      if (mode === 'mark' && markSession && markSession.pointerId === e.pointerId) {
+        const session = markSession;
+        markSession = null;
         const photo = getCurrentPhoto();
-        const finished = currentStroke;
-        currentStroke = null;
-        if (!cancelled && photo && finished.points.length > 0) {
-          photo.strokes = [...(photo.strokes || []), finished];
-          redrawCanvas();
+
+        if (cancelled || wasPinching || !photo) {
+          renderMarkers();
+        } else if (session.hitMarker && session.isDragging && session.livePos) {
+          // 1-Finger-Drag auf vorhandenem Pin abschließen
+          pushUndoForCurrent(photo.markers);
+          photo.markers = moveMarker(photo.markers, session.hitMarker.id, session.livePos);
+          renderMarkers();
           updateToolbarState();
-          onUpdateStrokes(photo.id, photo.strokes);
-        } else {
-          redrawCanvas();
+          onUpdateMarkers(photo.id, photo.markers);
+        } else if (session.hitMarker && !session.isDragging) {
+          // Kurzer 1-Finger-Tap (<= 6 px) auf vorhandenem Pin -> Pin entfernen
+          pushUndoForCurrent(photo.markers);
+          photo.markers = removeMarker(photo.markers, session.hitMarker.id);
+          renderMarkers();
+          updateToolbarState();
+          onUpdateMarkers(photo.id, photo.markers);
+        } else if (!session.hitMarker && !session.movedOverThreshold) {
+          // 1-Finger-Tap auf freie Bildfläche -> neuen Häkchen-Pin setzen
+          const layerRect = dom.layer.getBoundingClientRect();
+          if (isClientPointInsideLayer(e.clientX, e.clientY, layerRect)) {
+            const norm = clientToNormalized(e.clientX, e.clientY, layerRect);
+            if (norm) {
+              pushUndoForCurrent(photo.markers);
+              photo.markers = addMarker(photo.markers, norm);
+              renderMarkers();
+              updateToolbarState();
+              onUpdateMarkers(photo.id, photo.markers);
+            }
+          }
         }
-        return;
       }
 
       // Doppeltipp im Lesen-/Zoomen-Modus (1x <-> 2.5x)
-      if (!cancelled && mode === 'read' && !dragMoved && activePointers.size === 0) {
+      if (!cancelled && !wasPinching && mode === 'read' && !dragMoved && activePointers.size === 0) {
         const now = Date.now();
         const tapDist = Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY);
         if (now - lastTapTime < 300 && tapDist < 30) {
@@ -833,12 +983,16 @@ export function createPhotoViewer({
           lastTapY = e.clientY;
         }
       }
+
+      if (activePointers.size === 0) {
+        wasPinching = false;
+      }
     }
 
     stage.addEventListener('pointerup', (e) => finishPointer(e, false));
     stage.addEventListener('pointercancel', (e) => finishPointer(e, true));
 
-    // Desktop-Mausrad-Zoom im Lesen-Modus
+    // Desktop-Mausrad-Zoom
     stage.addEventListener(
       'wheel',
       (e) => {
@@ -876,7 +1030,7 @@ export function createPhotoViewer({
     if (!Array.isArray(initialPhotos) || initialPhotos.length === 0) return;
     photos = initialPhotos.map((p) => ({
       ...p,
-      strokes: Array.isArray(p.strokes) ? p.strokes.map((s) => ({ ...s, points: [...s.points] })) : [],
+      markers: cloneMarkers(p.markers),
     }));
     currentIndex = Math.min(Math.max(0, initialIndex), photos.length - 1);
     headerTitle = title;
@@ -898,7 +1052,7 @@ export function createPhotoViewer({
     }
     photos = nextPhotos.map((p) => ({
       ...p,
-      strokes: Array.isArray(p.strokes) ? p.strokes.map((s) => ({ ...s, points: [...s.points] })) : [],
+      markers: cloneMarkers(p.markers),
     }));
     currentIndex = Math.min(Math.max(0, selectIndex), photos.length - 1);
     loadCurrentPhoto();
@@ -908,8 +1062,10 @@ export function createPhotoViewer({
     if (!openFlag) return;
     openFlag = false;
     clearArmed();
-    currentStroke = null;
+    cancelMarkSession();
     activePointers.clear();
+    wasPinching = false;
+    undoMap.clear();
     revokeCurrentUrl();
     rootEl.hidden = true;
     window.removeEventListener('resize', handleResize);
