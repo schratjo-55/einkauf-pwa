@@ -186,6 +186,87 @@ select:focus-visible {
   color: var(--text-primary);
 }
 
+/* --- Shop Bar (Geschäfts-Listen unter dem Header) --- */
+
+.shop-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background-color: var(--bg-base);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 9;
+}
+
+.shop-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-right: 12px;
+  scrollbar-width: none;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+}
+
+.shop-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.shop-chip {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shop-chip.is-active {
+  background-color: var(--bg-elevated);
+  border-color: rgba(243, 244, 246, 0.45);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.shop-chip-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.shop-add-btn {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.shop-add-btn:active {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
 /* --- Main Scroll Area --- */
 
 .app-main {
@@ -534,7 +615,7 @@ select:focus-visible {
 }
 
 .qty-btn {
-  width: 34px;
+  width: 32px;
   height: 40px;
   display: inline-flex;
   align-items: center;
@@ -560,6 +641,26 @@ select:focus-visible {
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.qty-value-btn {
+  min-width: 32px;
+  height: 40px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.qty-value-btn:active {
+  background-color: var(--bg-hover);
 }
 
 .done-qty-pill {
@@ -649,6 +750,12 @@ select:focus-visible {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.catalog-row.is-on-list {
+  border-color: rgba(52, 211, 153, 0.48);
+  background-color: rgba(52, 211, 153, 0.06);
 }
 
 .catalog-row-main {
@@ -660,13 +767,32 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .catalog-row-status {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+}
+
+.catalog-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-primary-tint);
+  color: var(--accent-primary);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.catalog-check-pill .icon {
+  width: 15px;
+  height: 15px;
 }
 
 .catalog-subline {
@@ -1283,6 +1409,93 @@ select:focus-visible {
 .color-swatch.is-selected {
   border-color: var(--text-primary);
   box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+/* --- Unit & Qty Controls + Shop Suggestions in Sheets --- */
+
+.qty-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qty-editor-row .qty-step-lg {
+  width: 48px;
+  height: 46px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 20px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qty-editor-row .qty-step-lg:disabled {
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: default;
+}
+
+.qty-number-input {
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.unit-chips {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.unit-chip {
+  min-height: 42px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.unit-chip.is-active {
+  background-color: var(--accent-primary-tint);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: var(--accent-primary);
+}
+
+.suggestion-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.suggestion-chip {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.suggestion-chip:active {
+  background-color: var(--bg-hover);
+}
+
+.suggestion-chip.is-existing {
+  color: var(--text-muted);
+  border-style: dashed;
 }
 
 /* --- Menu Sheet Info Card --- */

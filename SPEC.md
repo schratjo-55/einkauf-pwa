@@ -89,8 +89,14 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
 
 ```js
 /**
+ * @typedef {""|"dag"|"g"|"kg"|"Pkg."|"l"} UnitId
+ *
+ * @typedef {Object} Shop
+ * @property {string} id         // "shop_default" oder "shop_<uuid>"
+ * @property {string} name       // z. B. "Allgemein", "Billa", "Hofer"
+ *
  * @typedef {Object} AppState
- * @property {number} schemaVersion                              // Aktuell: 1
+ * @property {number} schemaVersion                              // Aktuell: 2 (verlustfreie Migration von v1)
  * @property {string} activeClientId                             // ID des aktiven Klienten
  * @property {Client[]} clients                                  // Mindestens 1 Klient
  * @property {BaseCatalogItem[]} baseCatalog                     // Gemeinsamer Grundkatalog
@@ -102,9 +108,11 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
 
 /**
  * @typedef {Object} Client
- * @property {string} id         // "client_<uuid>"
- * @property {string} name       // z. B. "Privat", "Frau Huber"
- * @property {string} color      // Hex-Farbe für Farbpunkt aus kuratierter Dark-Mode-Palette
+ * @property {string} id           // "client_<uuid>"
+ * @property {string} name         // z. B. "Privat", "Frau Huber"
+ * @property {string} color        // Hex-Farbe für Farbpunkt aus kuratierter Dark-Mode-Palette
+ * @property {Shop[]} shops        // Standard: [{ id: "shop_default", name: "Allgemein" }]
+ * @property {string} activeShopId // Aktuell gewähltes Geschäft dieses Klienten
  * @property {number} createdAt
  */
 
@@ -113,7 +121,8 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
  * @property {string}     id         // "base_<uuid>"
  * @property {string}     name       // Artikelname
  * @property {CategoryId} category   // Eine der 10 festen Kategorie-IDs
- * @property {number}     defaultQty // Standardmenge (>= 1, Default: 1)
+ * @property {number}     defaultQty // Standardmenge (> 0, Dezimalwerte erlaubt, Default: 1)
+ * @property {UnitId}     unit       // Einheit ("" = Stück, "dag", "g", "kg", "Pkg.", "l")
  * @property {string}     note       // Allgemeine Basis-Notiz (Default: "")
  * @property {number}     createdAt
  * @property {number}     updatedAt
@@ -127,6 +136,7 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
  * @property {string|null}     name       // Bei Override: null = erbt Basisnamen; bei eigenem Artikel: Pflicht
  * @property {CategoryId|null} category   // Bei Override: null = erbt Basiskategorie
  * @property {number|null}     defaultQty // Bei Override: null = erbt Basis-Standardmenge
+ * @property {UnitId|null}     unit       // Bei Override: null = erbt Basiseinheit; bei eigenem Artikel: Default ""
  * @property {string|null}     note       // null = erbt Basis-Notiz; string (auch "") überschreibt Basis-Notiz!
  * @property {boolean}         hidden     // Optional: Basisartikel für diesen Klienten ausblenden
  * @property {number}          updatedAt
@@ -137,9 +147,11 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
  *
  * @typedef {Object} ShoppingListItem
  * @property {string}     id         // "item_<uuid>"
+ * @property {string}     shopId     // Geschäft dieses Klienten (Standard/Migration: "shop_default")
  * @property {{ baseId: string|null, clientItemId: string|null }|null} catalogRef
  * @property {string}     name
- * @property {number}     qty        // Ganzzahl >= 1
+ * @property {number}     qty        // Positive Zahl (auch Dezimalwerte, z. B. 0.5 kg)
+ * @property {UnitId}     unit       // "" = Stück, "dag", "g", "kg", "Pkg.", "l"
  * @property {string}     note       // Kurze Notiz (Default: "")
  * @property {CategoryId} category
  * @property {ItemStatus} status     // "open" | "done" | "out_of_stock"
@@ -165,7 +177,8 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
   - Aktionen zum Anlegen, Umbenennen, Farbwechsel und Löschen eines Klienten.
 - **Farbpalette (Dark-Mode-optimiert):** 8 gut unterscheidbare Farben (z. B. `#34d399`, `#60a5fa`, `#f472b6`, `#fbbf24`, `#a78bfa`, `#fb7185`, `#2dd4bf`, `#fb923c`).
 - **Löschschutz:** Der letzte verbleibende Klient kann nicht gelöscht werden. Beim Löschen eines Klienten (mit Bestätigung) werden dessen `shoppingLists[clientId]`, alle `clientCatalog`-Einträge dieses Klienten und alle zugehörigen `scanPhotos` entfernt.
-- **Erststart:** Startet mit komplett leerem Katalog und leerer Einkaufsliste — es wird lediglich automatisch ein Standard-Klient („Privat“, `#34d399`) angelegt.
+- **Erststart:** Startet mit komplett leerem Katalog und leerer Einkaufsliste — es wird lediglich automatisch ein Standard-Klient („Privat“, `#34d399`) mit dem Standard-Geschäft „Allgemein“ (`shop_default`) angelegt.
+- **Geschäfts-Listen pro Klient:** Jeder Klient besitzt ein eigenes `shops`-Array (Standard/Migration: `[{ id: "shop_default", name: "Allgemein" }]`) sowie `activeShopId`. Unter dem Header zeigt eine schlanke, horizontal scrollbare Chip-Leiste die Geschäfte des aktiven Klienten (Name + Anzahl offener Artikel) samt `+`-Chip zum Anlegen/Verwalten (Schnellvorschläge: *Billa, Spar, Hofer, Lidl, Bipa, DM, Apotheke* sowie Freitext). Einkaufsliste und Auswahlliste beziehen sich stets auf den aktiven Klienten und das aktuell gewählte Geschäft.
 
 ---
 
@@ -175,7 +188,7 @@ Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von
 Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 1. Für jeden Artikel in `baseCatalog` wird geprüft, ob ein Eintrag in `clientCatalog` mit `clientId === activeClientId && baseRefId === baseItem.id` existiert:
    - Falls `override.hidden === true`: Artikel wird für diesen Klienten ausgeblendet.
-   - Falls Override vorhanden: Jedes Feld (`name`, `category`, `defaultQty`, `note`) nutzt den Override-Wert, sofern dieser `!== null && !== undefined` ist; andernfalls wird der Basiswert geerbt. Insbesondere überschreibt eine Klienten-Notiz (`override.note`, inklusive leerem String `""`) die Basis-Notiz.
+   - Falls Override vorhanden: Jedes Feld (`name`, `category`, `defaultQty`, `unit`, `note`) nutzt den Override-Wert, sofern dieser `!== null && !== undefined` ist; andernfalls wird der Basiswert geerbt. Insbesondere überschreibt eine Klienten-Notiz (`override.note`, inklusive leerem String `""`) die Basis-Notiz.
    - Ergebnis trägt `source: "override"` (sonst `"base"`).
 2. Alle rein klientenspezifischen Artikel (`clientId === activeClientId && baseRefId === null && !hidden`) werden mit `source: "client"` ergänzt.
 
@@ -349,13 +362,14 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 - **Safe Areas:** Berücksichtigung von `env(safe-area-inset-top)` und `env(safe-area-inset-bottom)`.
 - **Vertikale Struktur (100 dvh, kein Body-Überlauf):**
   1. **Header (oben, fixiert):** Klienten-Umschalter (Farbpunkt + Name) links; rechts: Scan-Foto-Button (nur bei vorhandenen Fotos), Wake-Lock-Toggle, Menü/Einstellungen-Button.
-  2. **Scrollbarer Inhaltsbereich:**
-     - **Tab „Einkaufsliste“:** Offene Artikel gruppiert nach den 10 Kategorien in fester Laufweg-Reihenfolge (leere Kategorien ausgeblendet); darunter eigener Abschnitt **Ausverkauft** (`#f59e0b` hervorgehoben); ganz unten einklappbarer Abschnitt **Erledigt (N)** (gedimmt, durchgestrichen). Jede Zeile zeigt Check-Button, Name + Notiz (Tap öffnet Detail-Sheet) und `–` `Menge` `+` (bei `qty === 1` ist `–` deaktiviert, um versehentliches Löschen zu verhindern).
-     - **Tab „Auswahlliste“:** Gemergter Katalog für den aktiven Klienten mit optionalem horizontalem Kategorie-Filter-Chip-Strip. 1-Tap legt den Artikel auf die Einkaufsliste (oder erhöht Menge `+1`, mit Badge „×2 auf Liste“); Bearbeiten-Icon öffnet den Katalog-/Override-Editor. Klienten-Overrides/eigene Artikel zeigen den Farbpunkt des Klienten als dezenten Indikator.
-     - **Listen-Logik (Reaktivierung statt Duplikat):** Wird ein bereits als `done` oder `out_of_stock` vorhandener Artikel des aktiven Klienten erneut aus der Auswahlliste oder über die Eingabe-/Suchleiste hinzugefügt, wird der bestehende Eintrag auf `status: "open"` mit `qty: 1` reaktiviert (und Metadaten wie aktuelle Klienten-Notiz aktualisiert), statt ein Duplikat anzulegen. Ist der Artikel bereits `open`, wird `qty` um `+1` erhöht.
-  3. **Daumenzone (unten fixiert):**
+  2. **Geschäfts-Leiste (direkt unter dem Header):** Schlanke, horizontal scrollbare Chip-Leiste für die Geschäfte des aktiven Klienten (Name + offene Anzahl) sowie rechts fixierter `+`-Chip zum Anlegen/Verwalten (Schnellvorschläge: *Billa, Spar, Hofer, Lidl, Bipa, DM, Apotheke* + Freitext).
+  3. **Scrollbarer Inhaltsbereich:**
+     - **Tab „Einkaufsliste“:** Offene Artikel des aktiven Klienten & Geschäfts gruppiert nach den 10 Kategorien in fester Laufweg-Reihenfolge (leere Kategorien ausgeblendet); darunter eigener Abschnitt **Ausverkauft** (`#f59e0b` hervorgehoben); ganz unten einklappbarer Abschnitt **Erledigt (N)** (gedimmt, durchgestrichen). Jede Zeile zeigt Check-Button, Name + Notiz (Tap öffnet Detail-Sheet) und den Mengen-/Einheiten-Stepper (`–` `[Menge/Einheit]` `+`, z. B. `2`, `15 dag`, `250 g`, `0,5 kg`, `1 Pkg.`). Schrittweiten: Stück `±1`, `dag` `±5`, `g` `±50`, `kg`/`l` `±0.5`, `Pkg.` `±1` (`–` ist deaktiviert, sobald der nächste Schritt `<= 0` wäre). Ein Tap direkt auf die Mengenangabe öffnet ein kompaktes Mengen-/Einheiten-Sheet (`inputmode="decimal"` + Schnell-Chips `Stk.`, `dag`, `g`, `kg`, `Pkg.`, `l`).
+     - **Tab „Auswahlliste“:** Gemergter Katalog für den aktiven Klienten mit horizontal scrollbarer Kategorie-Chip-Leiste (rechts fixierter `+ Neu`-Button). Katalog-Karten bleiben bewusst aufgeräumt: keine Kategorie-Unterzeile (zweite Zeile nur bei echter Notiz), keine `Ausverkauft`-/`Erledigt`-Badges; Klienten-Overrides/eigene Artikel zeigen den Farbpunkt des Klienten. Bearbeiten-Icon öffnet den Katalog-/Override-Editor (inkl. Standardmenge & Einheit).
+     - **1-Tap-Toggle & Reaktivierungs-Logik:** Tippen auf einen Artikel in der Auswahlliste arbeitet als Toggle für das aktuell gewählte Geschäft des aktiven Klienten: Ist er noch nicht offen auf der Liste (oder `done`/`out_of_stock`), wird er mit Standardmenge/-einheit hinzugefügt bzw. auf `open` reaktiviert (grüner Haken/Status + kurzes Toast „Auf Liste“). Ist er bereits `open` auf der Liste, entfernt ein erneuter Tap ihn wieder von der Liste (mit 4,5-s-Undo-Snackbar), statt stillschweigend die Menge hochzuzählen. Bei Direkteingabe über die Suchleiste wird ein bereits als `done` oder `out_of_stock` vorhandener Eintrag im aktiven Geschäft ebenfalls auf `open` reaktiviert, statt ein Duplikat anzulegen.
+  4. **Daumenzone (unten fixiert):**
      - **Eingabe-/Suchleiste + Kamera-Button:** Filtert live den gemergten Katalog (`de-AT`) und öffnet im Einkaufslisten-Tab ein kompaktes Vorschlags-Popover direkt oberhalb des Eingabefelds (inkl. Schnell-Hinzufügen für neue Begriffe). Rechts daneben der deutlich erreichbare Kamera-Button für den Zettel-Scan.
-     - **Bottom-Tabs:** Zwei große Tabs — **Einkaufsliste** (mit Badge offener Artikel) und **Auswahlliste**.
+     - **Bottom-Tabs:** Zwei große Tabs — **Einkaufsliste** (mit Badge offener Artikel des aktiven Geschäfts) und **Auswahlliste** (ohne Zähler-Badge).
 
 ### Swipe-Gesten & Undo-Snackbar
 - Implementiert über Pointer Events mit horizontaler Achsen-Sperre (`|dx| > 10px` und `|dx| > |dy| * 1.3`, `touch-action: pan-y`), damit vertikales Scrollen flüssig bleibt.
@@ -395,7 +409,7 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 ## 11. Modul-Schnittstellen (Kurzübersicht)
 
 - **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `AT_COLLATOR`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `compareDeAT(a, b)`.
-- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, Client-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `upsertBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteCatalogItem`), Listen-Operationen (`addListItem`, `updateListItem`, `setItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `parseBulkText(text)`, `importBulkItems(lines, target)`, `exportBackupJson()`, `importBackupJson(jsonText)`, `getApiKey()`, `setApiKey(key)`, `updateSettings(partial)`, Foto-Operationen (`saveScanPhoto`, `getScanPhotos(clientId)`, `deleteScanPhoto(id)`, `deleteScanPhotosForClient(clientId)`).
+- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, `migrateState(loaded)`, Einheiten-Helfer (`UNITS`, `formatQty`, `stepQty`, `canDecreaseQty`, `parseDecimalQty`), Client- & Shop-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`, `getActiveShop`, `setActiveShop`, `addShop`, `renameShop`, `deleteShop`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `addBaseItem`, `updateBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteBaseItem`, `deleteClientItem`), Listen-Operationen (`getListForShop`, `addListItem`, `toggleCatalogItemInShop`, `updateListItem`, `setItemQty`, `setItemQtyAndUnit`, `stepListItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `updateSettings(partial)`, Foto-Operationen (`deleteScanPhotosForClient(clientId)`).
 - **`js/scanner.js`:** `prepareImageForScan(file, maxDim = 1280)`, `scanReceiptImage(base64Jpeg, apiKey, signal)`, `enrichScannedItems(rawItems, mergedCatalog, learnedCategories)`.
 - **`js/ui.js`:** Rendering-Funktionen für Header, Einkaufsliste, Auswahlliste, Suchvorschläge, Bottom-Sheets (Klienten, Artikel-Editor, Einstellungen, Bulk-Import, Scan-Vorschau, Bestätigungsdialog), Foto-Lightbox, Swipe-Binding, Undo-Snackbar, Toast-Meldungen.
 - **`js/app.js`:** Initialisierung, Zustandsbindung (`store.subscribe` → `ui.render`), Aktion-Handler, Scan-Workflow, Wake-Lock-Controller, Service-Worker-Registrierung.
@@ -408,3 +422,6 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 2. **Darstellung „Ausverkauft“ (`out_of_stock`):** Eigener Amber-Abschnitt (`#f59e0b`) direkt unter den offenen Kategorien und über „Erledigt“.
 3. **Links-Swipe-Verhalten:** Einstufig (`out_of_stock` in Amber mit Undo-Snackbar); das Entfernen erfolgt ausschließlich über den Löschen-Button im Artikel-Detail-Sheet, um Fehllöschungen beim Gehen zu vermeiden.
 4. **Gemini-Latenz:** `thinkingBudget: 0` bei `gemini-2.5-flash` für schnelle Scan-Antwortzeiten.
+5. **Auswahlliste (1-Tap-Toggle):** Aufgeräumte Katalog-Karten (keine Kategorie-Unterzeile, keine Ausverkauft-/Erledigt-Badges, kein Tab-Badge); 1-Tap toggelt offen auf aktiver Geschäfts-Liste (hinzufügen mit Standardmenge/-einheit bzw. entfernen mit 4,5-s-Undo-Snackbar).
+6. **Einheiten & Dezimalmengen:** `unit` (`""`, `"dag"`, `"g"`, `"kg"`, `"Pkg."`, `"l"`) mit einheitsabhängigen Schrittweiten (`±1`, `±5`, `±50`, `±0.5`, `±1`) und Direkt-Eingabe per Tap auf die Mengenangabe.
+7. **Geschäfts-Listen pro Klient:** `shops` + `activeShopId` je Klient (Standard/Migration: „Allgemein“), Chip-Leiste unter dem Header mit Schnellvorschlägen und Freitext; verlustfreie v1→v2 Migration in IndexedDB.

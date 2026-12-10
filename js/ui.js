@@ -1,5 +1,5 @@
 /**
- * DOM-Rendering, Bottom-Sheets und Snackbar für Meilenstein 1.
+ * DOM-Rendering, Swipe-Gesten, Bottom-Sheets und Snackbar (Meilenstein 2 Teil A).
  * Strikte XSS-Sicherheit: alle Nutzereingaben werden ausschließlich per textContent gesetzt.
  */
 
@@ -12,8 +12,20 @@ import {
 } from './categories.js';
 import {
   CLIENT_COLORS,
+  DEFAULT_SHOP_ID,
+  SHOP_SUGGESTIONS,
+  UNITS,
+  canDecreaseQty,
+  formatNumberDeAT,
+  formatQty,
+  getActiveShop,
+  getListForShop,
+  getOpenCountForShop,
   mergeCatalogForClient,
+  normalizeUnit,
+  parseDecimalQty,
   searchMergedCatalog,
+  stepQty,
 } from './store.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -24,12 +36,12 @@ function createSvgIcon(paths, className = 'icon') {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', className);
   for (const spec of paths) {
-    const el = document.createElementNS(SVG_NS, spec.tag || 'path');
+    const node = document.createElementNS(SVG_NS, spec.tag || 'path');
     for (const [k, v] of Object.entries(spec)) {
       if (k === 'tag') continue;
-      el.setAttribute(k, v);
+      node.setAttribute(k, v);
     }
-    svg.appendChild(el);
+    svg.appendChild(node);
   }
   return svg;
 }
@@ -155,10 +167,10 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function findListItemForCatalog(list, catItem) {
+function findListItemForCatalog(shopList, catItem) {
   const norm = normalizeItemName(catItem.name);
   return (
-    list.find((entry) => {
+    shopList.find((entry) => {
       if (catItem.baseId && entry.catalogRef?.baseId === catItem.baseId) return true;
       if (catItem.clientItemId && entry.catalogRef?.clientItemId === catItem.clientItemId) {
         return true;
@@ -168,12 +180,136 @@ function findListItemForCatalog(list, catItem) {
   );
 }
 
+/**
+ * Wiederverwendbares Mengen-/Einheiten-Eingabefeld für Sheets
+ * (Ziffernfeld inputmode="decimal", einheitsabhängiger Stepper, 6 Einheiten-Chips).
+ */
+function createQtyUnitEditor({ initialQty = 1, initialUnit = '', label = 'Menge & Einheit' }) {
+  let currentUnit = normalizeUnit(initialUnit);
+  let currentQty = parseDecimalQty(initialQty) ?? 1;
+  let manuallyTyped = false;
+
+  const wrapper = el('div', 'form-field');
+  if (label) {
+    wrapper.appendChild(el('span', 'form-label', label));
+  }
+
+  const row = el('div', 'qty-editor-row');
+  const decBtn = el('button', 'qty-step-lg', '–');
+  decBtn.type = 'button';
+  decBtn.setAttribute('aria-label', 'Menge verringern');
+
+  const input = el('input', 'form-input qty-number-input');
+  input.type = 'text';
+  input.setAttribute('inputmode', 'decimal');
+  input.setAttribute('aria-label', 'Menge');
+  input.value = formatNumberDeAT(currentQty);
+
+  const incBtn = el('button', 'qty-step-lg', '+');
+  incBtn.type = 'button';
+  incBtn.setAttribute('aria-label', 'Menge erhöhen');
+
+  row.append(decBtn, input, incBtn);
+  wrapper.appendChild(row);
+
+  const chipsWrap = el('div', 'unit-chips');
+  const chipBtns = [];
+
+  function syncUI() {
+    decBtn.disabled = !canDecreaseQty(currentQty, currentUnit);
+    for (const c of chipBtns) {
+      c.btn.classList.toggle('is-active', c.id === currentUnit);
+      c.btn.setAttribute('aria-pressed', String(c.id === currentUnit));
+    }
+  }
+
+  input.addEventListener('input', () => {
+    manuallyTyped = true;
+    const parsed = parseDecimalQty(input.value);
+    if (parsed !== null) {
+      currentQty = parsed;
+      decBtn.disabled = !canDecreaseQty(currentQty, currentUnit);
+    }
+  });
+
+  decBtn.addEventListener('click', () => {
+    const parsed = parseDecimalQty(input.value);
+    const base = parsed ?? currentQty;
+    currentQty = stepQty(base, currentUnit, -1);
+    input.value = formatNumberDeAT(currentQty);
+    syncUI();
+  });
+
+  incBtn.addEventListener('click', () => {
+    const parsed = parseDecimalQty(input.value);
+    const base = parsed ?? currentQty;
+    currentQty = stepQty(base, currentUnit, 1);
+    input.value = formatNumberDeAT(currentQty);
+    syncUI();
+  });
+
+  for (const unitObj of UNITS) {
+    const btn = el('button', 'unit-chip', unitObj.label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      const prevUnit = currentUnit;
+      currentUnit = unitObj.id;
+
+      // Sinnvoller Default-Vorschlag beim Einheitenwechsel, solange Nutzer keine eigene Zahl getippt hat
+      if (!manuallyTyped && prevUnit !== currentUnit) {
+        if (currentUnit === 'g' && currentQty <= 2) {
+          currentQty = 250;
+          input.value = formatNumberDeAT(currentQty);
+        } else if (currentUnit === 'dag' && currentQty <= 2) {
+          currentQty = 15;
+          input.value = formatNumberDeAT(currentQty);
+        } else if (
+          (currentUnit === '' || currentUnit === 'Pkg.' || currentUnit === 'kg' || currentUnit === 'l') &&
+          (prevUnit === 'g' || prevUnit === 'dag') &&
+          currentQty >= 15
+        ) {
+          currentQty = 1;
+          input.value = formatNumberDeAT(currentQty);
+        }
+      }
+      syncUI();
+    });
+    chipBtns.push({ id: unitObj.id, btn });
+    chipsWrap.appendChild(btn);
+  }
+
+  wrapper.appendChild(chipsWrap);
+  syncUI();
+
+  return {
+    element: wrapper,
+    getQty() {
+      return parseDecimalQty(input.value) ?? currentQty;
+    },
+    getUnit() {
+      return currentUnit;
+    },
+    setValues(qty, unit) {
+      currentUnit = normalizeUnit(unit);
+      currentQty = parseDecimalQty(qty) ?? 1;
+      manuallyTyped = false;
+      input.value = formatNumberDeAT(currentQty);
+      syncUI();
+    },
+    focusInput() {
+      input.focus();
+      input.select();
+    },
+  };
+}
+
 export function createUI(actions) {
   const dom = {
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
     menuBtn: document.getElementById('menu-btn'),
+    shopBar: document.getElementById('shop-bar'),
     mainContent: document.getElementById('main-content'),
     snackbar: document.getElementById('snackbar'),
     suggestionsPopover: document.getElementById('suggestions-popover'),
@@ -185,12 +321,12 @@ export function createUI(actions) {
     tabList: document.getElementById('tab-list'),
     tabCatalog: document.getElementById('tab-catalog'),
     badgeList: document.getElementById('badge-list'),
-    badgeCatalog: document.getElementById('badge-catalog'),
     sheetRoot: document.getElementById('sheet-root'),
   };
 
   let snackbarTimer = null;
   let chipStripScrollLeft = 0;
+  let shopBarScrollLeft = 0;
 
   // --- Persistente Event-Listener ---
 
@@ -301,7 +437,48 @@ export function createUI(actions) {
     dom.sheetRoot.hidden = false;
   }
 
-  // --- Rendering: Header & Chrome ---
+  // --- Rendering: Header, Geschäfts-Leiste & Chrome ---
+
+  function renderShopBar(state) {
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    if (!activeClient) return;
+
+    const activeShop = getActiveShop(activeClient.id);
+    const strip = el('div', 'shop-strip');
+    strip.setAttribute('role', 'tablist');
+    strip.setAttribute('aria-label', 'Geschäfte auswählen');
+    strip.addEventListener('scroll', () => {
+      shopBarScrollLeft = strip.scrollLeft;
+    });
+
+    for (const shop of activeClient.shops || []) {
+      const isActive = shop.id === activeShop.id;
+      const openCount = getOpenCountForShop(activeClient.id, shop.id);
+      const btn = el('button', 'shop-chip');
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(isActive));
+      if (isActive) btn.classList.add('is-active');
+
+      btn.appendChild(el('span', '', shop.name));
+      if (openCount > 0) {
+        btn.appendChild(el('span', 'shop-chip-count', String(openCount)));
+      }
+      btn.addEventListener('click', () => actions.onSelectShop(shop.id));
+      strip.appendChild(btn);
+    }
+
+    const addBtn = el('button', 'shop-add-btn');
+    addBtn.type = 'button';
+    addBtn.setAttribute('aria-label', 'Geschäfte anlegen oder verwalten');
+    addBtn.setAttribute('title', 'Geschäfte verwalten');
+    addBtn.appendChild(ICONS.plus());
+    addBtn.addEventListener('click', () => actions.onOpenShopsSheet());
+
+    dom.shopBar.replaceChildren(strip, addBtn);
+    strip.scrollLeft = shopBarScrollLeft;
+  }
 
   function renderChrome(state, viewState) {
     const activeClient =
@@ -311,15 +488,11 @@ export function createUI(actions) {
       dom.headerClientName.textContent = activeClient.name;
     }
 
-    const list = state.shoppingLists[state.activeClientId] || [];
-    const openCount = list.filter((i) => i.status === 'open').length;
-    const mergedCount = mergeCatalogForClient(state, state.activeClientId).length;
+    const activeShop = getActiveShop(state.activeClientId);
+    const openCount = getOpenCountForShop(state.activeClientId, activeShop.id);
 
     dom.badgeList.textContent = String(openCount);
     dom.badgeList.hidden = openCount === 0;
-
-    dom.badgeCatalog.textContent = String(mergedCount);
-    dom.badgeCatalog.hidden = mergedCount === 0;
 
     const isList = viewState.activeTab === 'list';
     dom.tabList.classList.toggle('is-active', isList);
@@ -356,7 +529,8 @@ export function createUI(actions) {
 
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    const list = state.shoppingLists[state.activeClientId] || [];
+    const activeShop = getActiveShop(state.activeClientId);
+    const shopList = getListForShop(state.activeClientId, activeShop.id);
     const matches = searchMergedCatalog(
       mergeCatalogForClient(state, state.activeClientId),
       q
@@ -373,19 +547,28 @@ export function createUI(actions) {
 
       const textWrap = el('div', 'suggestion-text');
       const nameEl = el('span', 'suggestion-name', item.name);
-      const metaParts = [CATEGORY_MAP[item.category]?.label || 'Sonstiges'];
-      if (item.note) metaParts.unshift(item.note);
+      const metaParts = [];
+      if (item.note) metaParts.push(item.note);
+      if (item.unit || item.defaultQty !== 1) {
+        metaParts.push(formatQty(item.defaultQty, item.unit));
+      }
       if (item.source === 'override') metaParts.push(`Angepasst (${activeClient.name})`);
       if (item.source === 'client') metaParts.push(`Nur ${activeClient.name}`);
+      if (metaParts.length === 0) {
+        metaParts.push(CATEGORY_MAP[item.category]?.label || 'Sonstiges');
+      }
       const metaEl = el('span', 'suggestion-meta', metaParts.join(' · '));
 
       textWrap.append(nameEl, metaEl);
       btn.appendChild(textWrap);
 
-      const onList = findListItemForCatalog(list, item);
+      const onList = findListItemForCatalog(shopList, item);
       if (onList) {
         if (onList.status === 'open') {
-          btn.appendChild(el('span', 'row-meta-tag tag-emerald', `×${onList.qty}`));
+          const label = onList.unit
+            ? formatQty(onList.qty, onList.unit)
+            : `×${formatNumberDeAT(onList.qty)}`;
+          btn.appendChild(el('span', 'row-meta-tag tag-emerald', label));
         } else if (onList.status === 'out_of_stock') {
           btn.appendChild(el('span', 'row-meta-tag tag-warn', 'Reaktivieren'));
         } else {
@@ -409,7 +592,7 @@ export function createUI(actions) {
       const textWrap = el('div', 'suggestion-text');
       textWrap.append(
         el('span', 'suggestion-name', `+ „${q}“ hinzufügen`),
-        el('span', 'suggestion-meta', `Kategorie: ${catLabel} · wird im Grundkatalog gespeichert`)
+        el('span', 'suggestion-meta', `Kategorie: ${catLabel} · für „${activeShop.name}“`)
       );
       createBtn.appendChild(textWrap);
       createBtn.addEventListener('click', () => {
@@ -499,7 +682,7 @@ export function createUI(actions) {
         }
       }
 
-      // Bei bereits ausverkauftem Artikel: Links-Swipe nur leicht gedämpft, keine Aktion
+      // Bei bereits ausverkauftem Artikel: Links-Swipe gedämpft, keine Aktion
       let clampedDx = dx;
       if (item.status === 'out_of_stock' && clampedDx < 0) {
         clampedDx = Math.max(-24, clampedDx * 0.25);
@@ -573,7 +756,6 @@ export function createUI(actions) {
   function buildListRow(item) {
     const li = el('li', 'swipe-item');
 
-    // Hintergrund Rechts-Swipe (Grün: Erledigt / Wieder öffnen)
     const bgRight = el('div', 'swipe-bg swipe-bg-right');
     bgRight.setAttribute('aria-hidden', 'true');
     bgRight.append(
@@ -581,7 +763,6 @@ export function createUI(actions) {
       el('span', '', item.status === 'open' ? 'Erledigt' : 'Wieder öffnen')
     );
 
-    // Hintergrund Links-Swipe (Amber: Ausverkauft)
     const bgLeft = el('div', 'swipe-bg swipe-bg-left');
     bgLeft.setAttribute('aria-hidden', 'true');
     bgLeft.append(el('span', '', 'Ausverkauft'), ICONS.warn());
@@ -628,25 +809,33 @@ export function createUI(actions) {
     rowEl.append(checkBtn, bodyBtn);
 
     if (item.status === 'done') {
-      if (item.qty > 1) {
-        rowEl.appendChild(el('span', 'done-qty-pill', `×${item.qty}`));
+      if (item.unit) {
+        rowEl.appendChild(el('span', 'done-qty-pill', formatQty(item.qty, item.unit)));
+      } else if (item.qty !== 1) {
+        rowEl.appendChild(el('span', 'done-qty-pill', `×${formatNumberDeAT(item.qty)}`));
       }
     } else {
       const stepper = el('div', 'qty-stepper');
       const decBtn = el('button', 'qty-btn', '–');
       decBtn.type = 'button';
-      decBtn.disabled = item.qty <= 1;
+      decBtn.disabled = !canDecreaseQty(item.qty, item.unit);
       decBtn.setAttribute('aria-label', `Menge für ${item.name} verringern`);
-      decBtn.addEventListener('click', () => actions.onChangeQty(item.id, item.qty - 1));
+      decBtn.addEventListener('click', () => actions.onStepQty(item.id, -1));
 
-      const qtyVal = el('span', 'qty-value', String(item.qty));
+      const qtyBtn = el('button', 'qty-value-btn', formatQty(item.qty, item.unit));
+      qtyBtn.type = 'button';
+      qtyBtn.setAttribute(
+        'aria-label',
+        `Menge und Einheit für ${item.name} ändern (${formatQty(item.qty, item.unit)})`
+      );
+      qtyBtn.addEventListener('click', () => actions.onOpenQtyUnitSheet(item));
 
       const incBtn = el('button', 'qty-btn', '+');
       incBtn.type = 'button';
       incBtn.setAttribute('aria-label', `Menge für ${item.name} erhöhen`);
-      incBtn.addEventListener('click', () => actions.onChangeQty(item.id, item.qty + 1));
+      incBtn.addEventListener('click', () => actions.onStepQty(item.id, 1));
 
-      stepper.append(decBtn, qtyVal, incBtn);
+      stepper.append(decBtn, qtyBtn, incBtn);
       rowEl.appendChild(stepper);
     }
 
@@ -659,7 +848,8 @@ export function createUI(actions) {
   function renderShoppingList(state) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    const list = state.shoppingLists[state.activeClientId] || [];
+    const activeShop = getActiveShop(state.activeClientId);
+    const list = getListForShop(state.activeClientId, activeShop.id);
 
     const frag = document.createDocumentFragment();
 
@@ -667,13 +857,17 @@ export function createUI(actions) {
       const empty = el('section', 'empty-state');
       const iconWrap = el('div', 'empty-state-icon');
       iconWrap.appendChild(ICONS.bag());
+      const emptyTitle =
+        activeShop.id === DEFAULT_SHOP_ID
+          ? `Einkaufsliste für „${activeClient.name}“ ist leer`
+          : `Liste „${activeShop.name}“ (${activeClient.name}) ist leer`;
       empty.append(
         iconWrap,
-        el('h2', 'empty-state-title', `Einkaufsliste für „${activeClient.name}“ ist leer`),
+        el('h2', 'empty-state-title', emptyTitle),
         el(
           'p',
           'empty-state-desc',
-          'Tippe unten einen Artikel ein oder wähle Einträge aus der Auswahlliste.'
+          'Tippe unten einen Artikel ein oder wähle Einträge per 1-Tap aus der Auswahlliste.'
         )
       );
       const actWrap = el('div', 'empty-state-actions');
@@ -766,12 +960,13 @@ export function createUI(actions) {
     dom.mainContent.replaceChildren(frag);
   }
 
-  // --- Rendering: Tab 2 Auswahlliste (Katalog) ---
+  // --- Rendering: Tab 2 Auswahlliste (aufgeräumt + 1-Tap-Toggle) ---
 
   function renderCatalogView(state, viewState) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    const list = state.shoppingLists[state.activeClientId] || [];
+    const activeShop = getActiveShop(state.activeClientId);
+    const shopList = getListForShop(state.activeClientId, activeShop.id);
     const mergedAll = mergeCatalogForClient(state, state.activeClientId);
     const searched = searchMergedCatalog(mergedAll, viewState.searchQuery);
     const filtered =
@@ -781,7 +976,7 @@ export function createUI(actions) {
 
     const frag = document.createDocumentFragment();
 
-    // Toolbar: Kategorie-Chips + "+ Neu"
+    // Toolbar: Kategorie-Chips + rechts fixierter "+ Neu"-Button
     const toolbar = el('div', 'catalog-toolbar');
     const strip = el('div', 'chip-strip');
     strip.setAttribute('role', 'tablist');
@@ -845,11 +1040,21 @@ export function createUI(actions) {
     if (filtered.length > 0) {
       const ul = el('ul', 'item-list');
       for (const item of filtered) {
+        const onList = findListItemForCatalog(shopList, item);
+        const isOpenOnList = Boolean(onList && onList.status === 'open');
+
         const li = el('li', 'catalog-row');
+        if (isOpenOnList) li.classList.add('is-on-list');
 
         const mainBtn = el('button', 'catalog-row-main');
         mainBtn.type = 'button';
-        mainBtn.setAttribute('aria-label', `${item.name} zur Einkaufsliste hinzufügen`);
+        mainBtn.setAttribute('aria-pressed', String(isOpenOnList));
+        mainBtn.setAttribute(
+          'aria-label',
+          isOpenOnList
+            ? `${item.name} von Liste „${activeShop.name}“ entfernen`
+            : `${item.name} auf Liste „${activeShop.name}“ legen`
+        );
 
         const titleLine = el('div', 'row-title-line');
         if (item.source === 'override' || item.source === 'client') {
@@ -866,36 +1071,12 @@ export function createUI(actions) {
         titleLine.appendChild(el('span', 'row-name', item.name));
         mainBtn.appendChild(titleLine);
 
-        const subline = el('div', 'catalog-subline');
-        if (item.source === 'override' || item.source === 'client') {
-          const pill = el('span', 'client-override-pill');
-          const dot = el('span', 'client-dot client-dot-sm');
-          dot.style.backgroundColor = activeClient.color;
-          pill.append(
-            dot,
-            el('span', '', item.source === 'override' ? 'Angepasst' : 'Klient')
-          );
-          subline.appendChild(pill);
+        // Zweite Zeile NUR anzeigen, wenn eine echte Notiz vorhanden ist (keine Kategorie-Unterzeile!)
+        if (item.note && item.note.trim().length > 0) {
+          mainBtn.appendChild(el('span', 'row-note', item.note.trim()));
         }
 
-        const catName = CATEGORY_MAP[item.category]?.shortLabel || 'Sonstiges';
-        const noteText = item.note ? `${item.note} · ${catName}` : catName;
-        subline.appendChild(el('span', 'catalog-subline-note', noteText));
-        mainBtn.appendChild(subline);
-
-        mainBtn.addEventListener('click', () => actions.onAddFromCatalog(item));
-
-        const statusWrap = el('div', 'catalog-row-status');
-        const onList = findListItemForCatalog(list, item);
-        if (onList) {
-          if (onList.status === 'open') {
-            statusWrap.appendChild(el('span', 'row-meta-tag tag-emerald', `×${onList.qty}`));
-          } else if (onList.status === 'out_of_stock') {
-            statusWrap.appendChild(el('span', 'row-meta-tag tag-warn', 'Ausverkauft'));
-          } else {
-            statusWrap.appendChild(el('span', 'row-meta-tag tag-muted', 'Erledigt'));
-          }
-        }
+        mainBtn.addEventListener('click', () => actions.onToggleCatalogItem(item));
 
         const editBtn = el('button', 'icon-btn');
         editBtn.type = 'button';
@@ -903,11 +1084,21 @@ export function createUI(actions) {
         editBtn.appendChild(ICONS.edit());
         editBtn.addEventListener('click', () => actions.onOpenCatalogItemEditor(item));
 
-        if (statusWrap.childNodes.length > 0) {
+        if (isOpenOnList) {
+          const statusWrap = el('div', 'catalog-row-status');
+          const pill = el('span', 'catalog-check-pill');
+          pill.appendChild(ICONS.check());
+          if (onList.unit) {
+            pill.appendChild(el('span', '', formatQty(onList.qty, onList.unit)));
+          } else if (onList.qty !== 1) {
+            pill.appendChild(el('span', '', `×${formatNumberDeAT(onList.qty)}`));
+          }
+          statusWrap.appendChild(pill);
           li.append(mainBtn, statusWrap, editBtn);
         } else {
           li.append(mainBtn, editBtn);
         }
+
         ul.appendChild(li);
       }
       frag.appendChild(ul);
@@ -937,7 +1128,194 @@ export function createUI(actions) {
     strip.scrollLeft = chipStripScrollLeft;
   }
 
-  // --- Bottom-Sheet 1: Klienten-Umschalter & Verwaltung ---
+  // --- Bottom-Sheet: Direkt-Eingabe Menge & Einheit ---
+
+  function openQtyUnitSheet(item) {
+    openSheet(`Menge: ${item.name}`, (body, close) => {
+      const form = el('form', 'sheet-body');
+      form.style.padding = '0';
+
+      const editor = createQtyUnitEditor({
+        initialQty: item.qty,
+        initialUnit: item.unit,
+        label: '',
+      });
+      form.appendChild(editor.element);
+
+      const actionsWrap = el('div', 'sheet-actions');
+      const saveBtn = el('button', 'btn btn-primary btn-block', 'Übernehmen');
+      saveBtn.type = 'submit';
+      actionsWrap.appendChild(saveBtn);
+      form.appendChild(actionsWrap);
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        actions.onSaveQtyAndUnit(item.id, editor.getQty(), editor.getUnit());
+        close();
+      });
+
+      body.appendChild(form);
+      setTimeout(() => editor.focusInput(), 20);
+    });
+  }
+
+  // --- Bottom-Sheet: Geschäfte verwalten & anlegen ---
+
+  function openShopsSheet(state) {
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    if (!activeClient) return;
+    const activeShop = getActiveShop(activeClient.id);
+
+    openSheet(`Geschäfte (${activeClient.name})`, (body, close) => {
+      const listWrap = el('div', 'client-list');
+      const existingNorms = new Set(
+        (activeClient.shops || []).map((s) => normalizeItemName(s.name))
+      );
+
+      for (const shop of activeClient.shops || []) {
+        const isActive = shop.id === activeShop.id;
+        const shopItems = getListForShop(activeClient.id, shop.id);
+        const openCount = shopItems.filter((i) => i.status === 'open').length;
+
+        const row = el('div', 'client-row');
+        if (isActive) row.classList.add('is-active');
+
+        const selectBtn = el('button', 'client-row-select');
+        selectBtn.type = 'button';
+        const nameSpan = el('span', 'client-row-name', shop.name);
+        const countSpan = el(
+          'span',
+          'client-row-count',
+          openCount === 1 ? '1 offen' : `${openCount} offen`
+        );
+        selectBtn.append(nameSpan, countSpan);
+        if (isActive) {
+          const check = el('span', 'client-active-check');
+          check.style.color = 'var(--accent-primary)';
+          check.appendChild(ICONS.check());
+          selectBtn.appendChild(check);
+        }
+        selectBtn.addEventListener('click', () => {
+          actions.onSelectShop(shop.id);
+          close();
+        });
+
+        const editBtn = el('button', 'icon-btn');
+        editBtn.type = 'button';
+        editBtn.setAttribute('aria-label', `${shop.name} bearbeiten`);
+        editBtn.appendChild(ICONS.edit());
+        editBtn.addEventListener('click', () => {
+          openEditShopSheet(shop, (activeClient.shops || []).length > 1, shopItems.length);
+        });
+
+        row.append(selectBtn, editBtn);
+        listWrap.appendChild(row);
+      }
+
+      body.appendChild(listWrap);
+      body.appendChild(el('div', 'divider'));
+
+      // Schnellvorschläge
+      const suggField = el('div', 'form-field');
+      suggField.appendChild(el('span', 'form-label', 'Schnell hinzufügen'));
+      const suggWrap = el('div', 'suggestion-chips');
+      for (const label of SHOP_SUGGESTIONS) {
+        const exists = existingNorms.has(normalizeItemName(label));
+        const chip = el('button', 'suggestion-chip', exists ? label : `+ ${label}`);
+        chip.type = 'button';
+        if (exists) chip.classList.add('is-existing');
+        chip.addEventListener('click', () => {
+          actions.onAddShop(label);
+          close();
+        });
+        suggWrap.appendChild(chip);
+      }
+      suggField.appendChild(suggWrap);
+      body.appendChild(suggField);
+
+      // Freitext
+      const form = el('form', 'form-field');
+      form.appendChild(el('label', 'form-label', 'Eigenes Geschäft'));
+      const nameInput = el('input', 'form-input');
+      nameInput.type = 'text';
+      nameInput.placeholder = 'z. B. Bäcker, Bauernmarkt, Drogerie…';
+      nameInput.maxLength = 32;
+      nameInput.required = true;
+      form.appendChild(nameInput);
+
+      const submitBtn = el('button', 'btn btn-primary btn-block', '+ Geschäft anlegen');
+      submitBtn.type = 'submit';
+      form.appendChild(submitBtn);
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = nameInput.value.trim();
+        if (!name) return;
+        actions.onAddShop(name);
+        close();
+      });
+
+      body.appendChild(form);
+    });
+  }
+
+  function openEditShopSheet(shop, canDelete, itemCount) {
+    openSheet('Geschäft bearbeiten', (body, close) => {
+      const form = el('form', 'sheet-body');
+      form.style.padding = '0';
+
+      const nameField = el('div', 'form-field');
+      nameField.appendChild(el('label', 'form-label', 'Name'));
+      const nameInput = el('input', 'form-input');
+      nameInput.type = 'text';
+      nameInput.value = shop.name;
+      nameInput.maxLength = 32;
+      nameInput.required = true;
+      nameField.appendChild(nameInput);
+
+      const actionsWrap = el('div', 'sheet-actions');
+      const saveBtn = el('button', 'btn btn-primary btn-block', 'Speichern');
+      saveBtn.type = 'submit';
+      actionsWrap.appendChild(saveBtn);
+
+      if (canDelete) {
+        let armed = false;
+        const delBtn = el('button', 'btn btn-danger btn-block', 'Geschäft löschen');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => {
+          if (!armed) {
+            armed = true;
+            delBtn.textContent =
+              itemCount > 0
+                ? `Wirklich „${shop.name}“ (${itemCount} Einträge) löschen?`
+                : `Wirklich „${shop.name}“ löschen?`;
+            return;
+          }
+          actions.onDeleteShop(shop.id);
+          close();
+        });
+        actionsWrap.appendChild(delBtn);
+      } else {
+        actionsWrap.appendChild(
+          el('span', 'form-hint', 'Das letzte verbleibende Geschäft kann nicht gelöscht werden.')
+        );
+      }
+
+      form.append(nameField, actionsWrap);
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = nameInput.value.trim();
+        if (!name) return;
+        actions.onRenameShop(shop.id, name);
+        close();
+      });
+
+      body.appendChild(form);
+    });
+  }
+
+  // --- Bottom-Sheet: Klienten-Umschalter & Verwaltung ---
 
   function openClientsSheet(state) {
     openSheet('Klienten', (body, close) => {
@@ -990,7 +1368,6 @@ export function createUI(actions) {
       body.appendChild(listWrap);
       body.appendChild(el('div', 'divider'));
 
-      // Formular: Neuer Klient
       const form = el('form', 'form-field');
       form.appendChild(el('span', 'form-label', 'Neuen Klienten anlegen'));
 
@@ -1037,7 +1414,7 @@ export function createUI(actions) {
   }
 
   function openEditClientSheet(client, canDelete) {
-    openSheet(`Klient bearbeiten`, (body, close) => {
+    openSheet('Klient bearbeiten', (body, close) => {
       const form = el('form', 'sheet-body');
       form.style.padding = '0';
 
@@ -1109,11 +1486,10 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet 2: Artikel-Detail-Sheet (Einkaufsliste) ---
+  // --- Bottom-Sheet: Artikel-Detail-Sheet (Einkaufsliste) ---
 
   function openItemDetailSheet(item, activeClient) {
     openSheet('Artikel bearbeiten', (body, close) => {
-      let currentQty = item.qty;
       let currentStatus = item.status;
 
       const form = el('form', 'sheet-body');
@@ -1131,9 +1507,15 @@ export function createUI(actions) {
       noteField.appendChild(el('label', 'form-label', 'Notiz'));
       const noteInput = el('input', 'form-input');
       noteInput.type = 'text';
-      noteInput.placeholder = 'z. B. laktosefrei, 500 g, Bio…';
+      noteInput.placeholder = 'z. B. laktosefrei, Bio, Marke…';
       noteInput.value = item.note || '';
       noteField.appendChild(noteInput);
+
+      const qtyUnitEditor = createQtyUnitEditor({
+        initialQty: item.qty,
+        initialUnit: item.unit,
+        label: 'Menge & Einheit',
+      });
 
       const catField = el('div', 'form-field');
       catField.appendChild(el('label', 'form-label', 'Kategorie'));
@@ -1157,33 +1539,6 @@ export function createUI(actions) {
             : 'Änderungen werden dauerhaft für diesen Artikel gelernt.';
       });
       catField.append(catSelect, catLearnHint);
-
-      // Menge
-      const qtyField = el('div', 'form-row-inline');
-      qtyField.appendChild(el('span', 'form-label', 'Menge'));
-      const stepper = el('div', 'qty-stepper');
-      const decBtn = el('button', 'qty-btn', '–');
-      decBtn.type = 'button';
-      const qtyVal = el('span', 'qty-value', String(currentQty));
-      const incBtn = el('button', 'qty-btn', '+');
-      incBtn.type = 'button';
-      const syncQty = () => {
-        qtyVal.textContent = String(currentQty);
-        decBtn.disabled = currentQty <= 1;
-      };
-      syncQty();
-      decBtn.addEventListener('click', () => {
-        if (currentQty > 1) {
-          currentQty -= 1;
-          syncQty();
-        }
-      });
-      incBtn.addEventListener('click', () => {
-        currentQty += 1;
-        syncQty();
-      });
-      stepper.append(decBtn, qtyVal, incBtn);
-      qtyField.appendChild(stepper);
 
       // Status
       const statusField = el('div', 'form-field');
@@ -1215,7 +1570,6 @@ export function createUI(actions) {
       syncStatus();
       statusField.appendChild(seg);
 
-      // Optional: Als Klienten-Override speichern (wenn Basis-Referenz vorhanden)
       let overrideCheck = null;
       if (item.catalogRef?.baseId) {
         const label = el('label', 'checkbox-row');
@@ -1223,11 +1577,15 @@ export function createUI(actions) {
         overrideCheck.type = 'checkbox';
         label.append(
           overrideCheck,
-          el('span', '', `Notiz & Kategorie als Klienten-Override für „${activeClient.name}“ speichern`)
+          el(
+            'span',
+            '',
+            `Notiz, Einheit & Kategorie als Override für „${activeClient.name}“ speichern`
+          )
         );
-        form.append(nameField, noteField, catField, qtyField, statusField, label);
+        form.append(nameField, noteField, qtyUnitEditor.element, catField, statusField, label);
       } else {
-        form.append(nameField, noteField, catField, qtyField, statusField);
+        form.append(nameField, noteField, qtyUnitEditor.element, catField, statusField);
       }
 
       const actionsWrap = el('div', 'sheet-actions');
@@ -1248,7 +1606,8 @@ export function createUI(actions) {
         if (!name) return;
         actions.onSaveListItem(item, {
           name,
-          qty: currentQty,
+          qty: qtyUnitEditor.getQty(),
+          unit: qtyUnitEditor.getUnit(),
           note: noteInput.value.trim(),
           category: catSelect.value,
           status: currentStatus,
@@ -1261,9 +1620,9 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet 3: Katalog-Artikel / Klienten-Override Editor ---
+  // --- Bottom-Sheet: Katalog-Artikel / Klienten-Override Editor ---
 
-  function openCatalogItemSheet({ mode, item, initialName = '', activeClient, learnedCategories }) {
+  function openCatalogItemSheet({ mode, item, initialName = '', activeClient, activeShop, learnedCategories }) {
     const isNew = mode === 'new';
     const isBaseOrOverride = !isNew && Boolean(item?.baseId);
     const title = isNew
@@ -1276,9 +1635,14 @@ export function createUI(actions) {
       const form = el('form', 'sheet-body');
       form.style.padding = '0';
 
-      // Scope-Auswahl: bei Neu (base vs client), bei bestehendem Basisartikel (override vs base)
       let scope = isNew ? 'base' : isBaseOrOverride ? 'override' : 'client';
       let categoryTouched = !isNew;
+
+      const qtyUnitEditor = createQtyUnitEditor({
+        initialQty: isNew ? 1 : item.defaultQty || 1,
+        initialUnit: isNew ? '' : item.unit || '',
+        label: 'Standardmenge & Einheit',
+      });
 
       if (isNew || isBaseOrOverride) {
         const scopeField = el('div', 'form-field');
@@ -1306,16 +1670,14 @@ export function createUI(actions) {
               nameInput.value = item.baseItem.name;
               noteInput.value = item.baseItem.note || '';
               catSelect.value = item.baseItem.category;
-              currentQty = item.baseItem.defaultQty || 1;
-              syncQty();
+              qtyUnitEditor.setValues(item.baseItem.defaultQty || 1, item.baseItem.unit || '');
               baseHint.textContent = 'Änderungen gelten für alle Klienten ohne eigenen Override.';
               deleteBaseBtn.hidden = false;
             } else {
               nameInput.value = item.name;
               noteInput.value = item.note || '';
               catSelect.value = item.category;
-              currentQty = item.defaultQty || 1;
-              syncQty();
+              qtyUnitEditor.setValues(item.defaultQty || 1, item.unit || '');
               baseHint.textContent = item.baseItem.note
                 ? `Basis-Notiz: „${item.baseItem.note}“ — Änderungen hier überschreiben sie nur für ${activeClient.name}.`
                 : `Überschreibt den Basisartikel nur für ${activeClient.name}.`;
@@ -1354,7 +1716,7 @@ export function createUI(actions) {
       noteField.appendChild(el('label', 'form-label', 'Notiz'));
       const noteInput = el('input', 'form-input');
       noteInput.type = 'text';
-      noteInput.placeholder = 'z. B. laktosefrei, Bio, 1 l…';
+      noteInput.placeholder = 'z. B. laktosefrei, Bio, Marke…';
       noteInput.value = isNew ? '' : item.note || '';
       noteField.appendChild(noteInput);
 
@@ -1380,34 +1742,7 @@ export function createUI(actions) {
       });
       catField.appendChild(catSelect);
 
-      let currentQty = isNew ? 1 : item.defaultQty || 1;
-      const qtyField = el('div', 'form-row-inline');
-      qtyField.appendChild(el('span', 'form-label', 'Standardmenge'));
-      const stepper = el('div', 'qty-stepper');
-      const decBtn = el('button', 'qty-btn', '–');
-      decBtn.type = 'button';
-      const qtyVal = el('span', 'qty-value', String(currentQty));
-      const incBtn = el('button', 'qty-btn', '+');
-      incBtn.type = 'button';
-      const syncQty = () => {
-        qtyVal.textContent = String(currentQty);
-        decBtn.disabled = currentQty <= 1;
-      };
-      syncQty();
-      decBtn.addEventListener('click', () => {
-        if (currentQty > 1) {
-          currentQty -= 1;
-          syncQty();
-        }
-      });
-      incBtn.addEventListener('click', () => {
-        currentQty += 1;
-        syncQty();
-      });
-      stepper.append(decBtn, qtyVal, incBtn);
-      qtyField.appendChild(stepper);
-
-      form.append(nameField, noteField, catField, qtyField);
+      form.append(nameField, noteField, qtyUnitEditor.element, catField);
 
       let alsoAddToListCheck = null;
       if (isNew) {
@@ -1415,10 +1750,11 @@ export function createUI(actions) {
         alsoAddToListCheck = document.createElement('input');
         alsoAddToListCheck.type = 'checkbox';
         alsoAddToListCheck.checked = true;
-        addLabel.append(
-          alsoAddToListCheck,
-          el('span', '', `Direkt auf Einkaufsliste von „${activeClient.name}“ legen`)
-        );
+        const targetLabel =
+          activeShop && activeShop.id !== DEFAULT_SHOP_ID
+            ? `Direkt auf Liste „${activeShop.name}“ (${activeClient.name}) legen`
+            : `Direkt auf Einkaufsliste von „${activeClient.name}“ legen`;
+        addLabel.append(alsoAddToListCheck, el('span', '', targetLabel));
         form.appendChild(addLabel);
       }
 
@@ -1495,7 +1831,8 @@ export function createUI(actions) {
           name,
           note: noteInput.value.trim(),
           category: catSelect.value,
-          defaultQty: currentQty,
+          defaultQty: qtyUnitEditor.getQty(),
+          unit: qtyUnitEditor.getUnit(),
           learn: categoryTouched,
           alsoAddToList: Boolean(alsoAddToListCheck?.checked),
         });
@@ -1506,12 +1843,13 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet 4: Menü-Sheet (M1) ---
+  // --- Bottom-Sheet: Menü-Sheet ---
 
   function openMenuSheet(state, storageInfo) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    const list = state.shoppingLists[state.activeClientId] || [];
+    const activeShop = getActiveShop(state.activeClientId);
+    const list = getListForShop(state.activeClientId, activeShop.id);
     const doneCount = list.filter((i) => i.status === 'done').length;
 
     openSheet('Menü', (body, close) => {
@@ -1527,6 +1865,17 @@ export function createUI(actions) {
         openClientsSheet(state);
       });
       listActions.appendChild(manageClientsBtn);
+
+      const manageShopsBtn = el(
+        'button',
+        'btn btn-secondary btn-block',
+        `Geschäfte verwalten (${activeClient.shops?.length || 1})`
+      );
+      manageShopsBtn.type = 'button';
+      manageShopsBtn.addEventListener('click', () => {
+        openShopsSheet(state);
+      });
+      listActions.appendChild(manageShopsBtn);
 
       if (doneCount > 0) {
         const clearDoneBtn = el(
@@ -1544,11 +1893,11 @@ export function createUI(actions) {
 
       if (list.length > 0) {
         let armed = false;
-        const clearAllBtn = el(
-          'button',
-          'btn btn-danger btn-block',
-          `Einkaufsliste von „${activeClient.name}“ leeren`
-        );
+        const clearLabel =
+          activeShop.id === DEFAULT_SHOP_ID
+            ? `Einkaufsliste von „${activeClient.name}“ leeren`
+            : `Liste „${activeShop.name}“ leeren`;
+        const clearAllBtn = el('button', 'btn btn-danger btn-block', clearLabel);
         clearAllBtn.type = 'button';
         clearAllBtn.addEventListener('click', () => {
           if (!armed) {
@@ -1581,11 +1930,11 @@ export function createUI(actions) {
 
       const m2Hint = el('div', 'info-card');
       m2Hint.append(
-        el('span', 'info-card-title', 'Meilenstein 2 aktiv'),
+        el('span', 'info-card-title', 'Meilenstein 2 (Teil A) aktiv'),
         el(
           'span',
           '',
-          'Offline Service Worker, Manifest/Icons, JSON-Backup, Bulk-Text-Import, Wake Lock und Zettel-Scan folgen in M3/M4.'
+          'Offline-Foto-Zettel (Teil B), Service Worker, Manifest/Icons, JSON-Backup, Bulk-Text-Import, Wake Lock und Gemini-Scan folgen als Nächstes.'
         )
       );
       body.appendChild(m2Hint);
@@ -1596,6 +1945,7 @@ export function createUI(actions) {
 
   function render(state, viewState) {
     renderChrome(state, viewState);
+    renderShopBar(state);
     renderSuggestions(state, viewState);
     if (viewState.activeTab === 'list') {
       renderShoppingList(state);
@@ -1610,6 +1960,8 @@ export function createUI(actions) {
     hideSnackbar,
     closeSheet,
     openClientsSheet,
+    openShopsSheet,
+    openQtyUnitSheet,
     openItemDetailSheet,
     openCatalogItemSheet,
     openMenuSheet,

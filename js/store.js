@@ -1,6 +1,6 @@
 /**
- * Lokaler IndexedDB-Store (einkaufsapp-db v1) und Domänenlogik für
- * Mandanten, Grundkatalog + Klienten-Overrides, Einkaufslisten und Selbstlernen.
+ * Lokaler IndexedDB-Store (einkaufsapp-db v1, AppState schemaVersion 2) und Domänenlogik für
+ * Mandanten, Geschäfts-Listen, Einheiten, Grundkatalog + Klienten-Overrides, Einkaufslisten und Selbstlernen.
  */
 
 import {
@@ -16,6 +16,20 @@ export const STORE_APP_STATE = 'appState';
 export const STORE_SCAN_PHOTOS = 'scanPhotos';
 export const KEY_ROOT = 'root';
 export const KEY_SECRETS = 'secrets';
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export const DEFAULT_SHOP_ID = 'shop_default';
+export const DEFAULT_SHOP_NAME = 'Allgemein';
+
+export const SHOP_SUGGESTIONS = Object.freeze([
+  'Billa',
+  'Spar',
+  'Hofer',
+  'Lidl',
+  'Bipa',
+  'DM',
+  'Apotheke',
+]);
 
 export const CLIENT_COLORS = Object.freeze([
   '#34d399',
@@ -28,6 +42,87 @@ export const CLIENT_COLORS = Object.freeze([
   '#fb923c',
 ]);
 
+export const UNITS = Object.freeze([
+  Object.freeze({ id: '', label: 'Stk.', fullLabel: 'Stück', step: 1, defaultQty: 1 }),
+  Object.freeze({ id: 'dag', label: 'dag', fullLabel: 'Dekagramm (dag)', step: 5, defaultQty: 15 }),
+  Object.freeze({ id: 'g', label: 'g', fullLabel: 'Gramm (g)', step: 50, defaultQty: 250 }),
+  Object.freeze({ id: 'kg', label: 'kg', fullLabel: 'Kilogramm (kg)', step: 0.5, defaultQty: 1 }),
+  Object.freeze({ id: 'Pkg.', label: 'Pkg.', fullLabel: 'Packung (Pkg.)', step: 1, defaultQty: 1 }),
+  Object.freeze({ id: 'l', label: 'l', fullLabel: 'Liter (l)', step: 0.5, defaultQty: 1 }),
+]);
+
+export const UNIT_MAP = Object.freeze(
+  Object.fromEntries(UNITS.map((u) => [u.id, u]))
+);
+
+export function normalizeUnit(rawUnit) {
+  const s = String(rawUnit ?? '').trim();
+  if (!s) return '';
+  if (Object.prototype.hasOwnProperty.call(UNIT_MAP, s)) return s;
+  const lower = s.toLocaleLowerCase('de-AT');
+  if (lower === 'stk' || lower === 'stk.' || lower === 'stück' || lower === 'stueck') {
+    return '';
+  }
+  if (lower === 'dag') return 'dag';
+  if (lower === 'g' || lower === 'gramm') return 'g';
+  if (lower === 'kg' || lower === 'kilogramm') return 'kg';
+  if (lower === 'pkg' || lower === 'pkg.' || lower === 'packung') return 'Pkg.';
+  if (lower === 'l' || lower === 'liter') return 'l';
+  return '';
+}
+
+export function getUnitMeta(unit) {
+  return UNIT_MAP[normalizeUnit(unit)] || UNITS[0];
+}
+
+export function roundQty(value) {
+  return Math.round(Number(value) * 1000) / 1000;
+}
+
+export function parseDecimalQty(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? roundQty(raw) : null;
+  }
+  const str = String(raw ?? '').trim().replace(',', '.');
+  if (!str) return null;
+  const num = Number(str);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return roundQty(num);
+}
+
+export function sanitizeQty(raw, unit = '') {
+  const parsed = parseDecimalQty(raw);
+  if (parsed !== null) return parsed;
+  return getUnitMeta(unit).defaultQty || 1;
+}
+
+export function stepQty(currentQty, unit = '', direction = 1) {
+  const meta = getUnitMeta(unit);
+  const base = sanitizeQty(currentQty, meta.id);
+  const delta = direction >= 0 ? meta.step : -meta.step;
+  const next = roundQty(base + delta);
+  if (next <= 0) return base;
+  return next;
+}
+
+export function canDecreaseQty(currentQty, unit = '') {
+  const meta = getUnitMeta(unit);
+  const base = sanitizeQty(currentQty, meta.id);
+  return roundQty(base - meta.step) > 0;
+}
+
+export function formatNumberDeAT(qty) {
+  const num = roundQty(Number(qty) || 1);
+  if (Number.isInteger(num)) return String(num);
+  return String(num).replace('.', ',');
+}
+
+export function formatQty(qty, unit = '') {
+  const u = normalizeUnit(unit);
+  const numStr = formatNumberDeAT(qty);
+  return u ? `${numStr} ${u}` : numStr;
+}
+
 export function createId(prefix) {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID()}`;
@@ -36,17 +131,23 @@ export function createId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
+export function createDefaultShops() {
+  return [{ id: DEFAULT_SHOP_ID, name: DEFAULT_SHOP_NAME }];
+}
+
 export function createDefaultState() {
   const defaultClientId = createId('client');
   const now = Date.now();
   return {
-    schemaVersion: 1,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     activeClientId: defaultClientId,
     clients: [
       {
         id: defaultClientId,
         name: 'Privat',
         color: CLIENT_COLORS[0],
+        shops: createDefaultShops(),
+        activeShopId: DEFAULT_SHOP_ID,
         createdAt: now,
       },
     ],
@@ -61,6 +162,144 @@ export function createDefaultState() {
       doneSectionOpen: true,
     },
   };
+}
+
+/**
+ * Verlustfreie Migration & Integritätsprüfung (v1 -> v2):
+ * - Ergänzt shops & activeShopId auf jedem Klienten (Standard: [{ id: 'shop_default', name: 'Allgemein' }])
+ * - Ergänzt unit auf BaseCatalogItem / ClientCatalogItem / ShoppingListItem
+ * - Ergänzt shopId auf jedem ShoppingListItem (Standard: erstes Geschäft / 'shop_default')
+ */
+export function migrateState(loaded) {
+  if (
+    !loaded ||
+    typeof loaded !== 'object' ||
+    !Array.isArray(loaded.clients) ||
+    loaded.clients.length === 0
+  ) {
+    return { state: createDefaultState(), migrated: true };
+  }
+
+  let migrated = loaded.schemaVersion !== CURRENT_SCHEMA_VERSION;
+
+  const clients = loaded.clients.map((rawClient, idx) => {
+    let shops = Array.isArray(rawClient.shops)
+      ? rawClient.shops
+          .filter((s) => s && typeof s.id === 'string' && typeof s.name === 'string' && s.name.trim())
+          .map((s) => ({ id: s.id, name: s.name.trim() }))
+      : [];
+
+    if (shops.length === 0) {
+      shops = createDefaultShops();
+      migrated = true;
+    }
+
+    let activeShopId = rawClient.activeShopId;
+    if (!activeShopId || !shops.some((s) => s.id === activeShopId)) {
+      activeShopId = shops[0].id;
+      migrated = true;
+    }
+
+    return {
+      id: rawClient.id || createId('client'),
+      name: String(rawClient.name || 'Klient').trim() || 'Klient',
+      color: rawClient.color || CLIENT_COLORS[idx % CLIENT_COLORS.length],
+      shops,
+      activeShopId,
+      createdAt: rawClient.createdAt || Date.now(),
+    };
+  });
+
+  const activeClientId = clients.some((c) => c.id === loaded.activeClientId)
+    ? loaded.activeClientId
+    : clients[0].id;
+
+  const baseCatalog = Array.isArray(loaded.baseCatalog)
+    ? loaded.baseCatalog.map((b) => {
+        const unit = normalizeUnit(b.unit);
+        if (b.unit === undefined) migrated = true;
+        return {
+          ...b,
+          unit,
+          defaultQty: sanitizeQty(b.defaultQty, unit),
+          note: String(b.note ?? ''),
+        };
+      })
+    : [];
+
+  const clientCatalog = Array.isArray(loaded.clientCatalog)
+    ? loaded.clientCatalog.map((entry) => {
+        const isOverride = Boolean(entry.baseRefId);
+        let unit;
+        if (isOverride) {
+          if (entry.unit === undefined) {
+            unit = null;
+            migrated = true;
+          } else {
+            unit = entry.unit === null ? null : normalizeUnit(entry.unit);
+          }
+        } else {
+          if (entry.unit === undefined) migrated = true;
+          unit = normalizeUnit(entry.unit);
+        }
+        return {
+          ...entry,
+          unit,
+          defaultQty:
+            entry.defaultQty === null || entry.defaultQty === undefined
+              ? isOverride
+                ? null
+                : 1
+              : sanitizeQty(entry.defaultQty, unit || ''),
+        };
+      })
+    : [];
+
+  const shoppingLists = {};
+  const rawLists =
+    loaded.shoppingLists && typeof loaded.shoppingLists === 'object'
+      ? loaded.shoppingLists
+      : {};
+
+  for (const client of clients) {
+    const validShopIds = new Set(client.shops.map((s) => s.id));
+    const fallbackShopId = client.shops[0].id;
+    const rawItems = Array.isArray(rawLists[client.id]) ? rawLists[client.id] : [];
+
+    shoppingLists[client.id] = rawItems.map((item) => {
+      const hasValidShop = typeof item.shopId === 'string' && validShopIds.has(item.shopId);
+      if (!hasValidShop) migrated = true;
+      const unit = normalizeUnit(item.unit);
+      if (item.unit === undefined) migrated = true;
+
+      return {
+        ...item,
+        shopId: hasValidShop ? item.shopId : fallbackShopId,
+        unit,
+        qty: sanitizeQty(item.qty, unit),
+        note: String(item.note ?? ''),
+      };
+    });
+  }
+
+  const normalized = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    activeClientId,
+    clients,
+    baseCatalog,
+    clientCatalog,
+    shoppingLists,
+    learnedCategories:
+      loaded.learnedCategories && typeof loaded.learnedCategories === 'object'
+        ? { ...loaded.learnedCategories }
+        : {},
+    settings: {
+      wakeLockEnabled: loaded.settings?.wakeLockEnabled ?? true,
+      doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
+    },
+  };
+
+  return { state: normalized, migrated };
 }
 
 /**
@@ -93,10 +332,15 @@ export function mergeCatalogForClient(appState, clientId) {
       ov && ov.category !== null && ov.category !== undefined
         ? ov.category
         : base.category;
-    const defaultQty =
+    const unit = normalizeUnit(
+      ov && ov.unit !== null && ov.unit !== undefined ? ov.unit : base.unit
+    );
+    const defaultQty = sanitizeQty(
       ov && ov.defaultQty !== null && ov.defaultQty !== undefined
         ? ov.defaultQty
-        : base.defaultQty;
+        : base.defaultQty,
+      unit
+    );
     const note = ov && ov.note !== null && ov.note !== undefined ? ov.note : base.note;
 
     merged.push({
@@ -106,7 +350,8 @@ export function mergeCatalogForClient(appState, clientId) {
       clientItemId: ov ? ov.id : null,
       name,
       category: isValidCategory(category) ? category : 'other',
-      defaultQty: Math.max(1, Math.round(defaultQty) || 1),
+      defaultQty,
+      unit,
       note: String(note ?? ''),
       baseItem: base,
       overrideItem: ov,
@@ -114,6 +359,7 @@ export function mergeCatalogForClient(appState, clientId) {
   }
 
   for (const cli of clientOnlyItems) {
+    const unit = normalizeUnit(cli.unit);
     merged.push({
       key: `client:${cli.id}`,
       source: 'client',
@@ -121,7 +367,8 @@ export function mergeCatalogForClient(appState, clientId) {
       clientItemId: cli.id,
       name: String(cli.name ?? ''),
       category: isValidCategory(cli.category) ? cli.category : 'other',
-      defaultQty: Math.max(1, Math.round(cli.defaultQty) || 1),
+      defaultQty: sanitizeQty(cli.defaultQty, unit),
+      unit,
       note: String(cli.note ?? ''),
       baseItem: null,
       overrideItem: cli,
@@ -167,16 +414,18 @@ export function searchMergedCatalog(mergedItems, query) {
 }
 
 /**
- * Pure Listen-Logik zum Hinzufügen / Reaktivieren:
- * - Vorhanden als 'done' oder 'out_of_stock' -> Reaktivierung auf 'open' mit qty = 1 (kein Duplikat)
- * - Vorhanden als 'open' -> qty wird erhöht
- * - Nicht vorhanden -> neuer 'open'-Eintrag
+ * Pure Listen-Logik zum Hinzufügen / Reaktivieren innerhalb eines Geschäfts (shopId):
+ * - Vorhanden als 'done' oder 'out_of_stock' im selben Geschäft -> Reaktivierung auf 'open' (kein Duplikat)
+ * - Vorhanden als 'open' im selben Geschäft -> qty wird addiert
+ * - Nicht vorhanden im selben Geschäft -> neuer 'open'-Eintrag
  */
 export function applyAddListItem(list, payload, learnedCategories = {}) {
   const cleanName = String(payload?.name ?? '').trim();
   if (!cleanName) return null;
 
-  const qtyToAdd = Math.max(1, Math.round(Number(payload.qty)) || 1);
+  const targetShopId = payload.shopId || DEFAULT_SHOP_ID;
+  const targetUnit = normalizeUnit(payload.unit);
+  const qtyToAdd = sanitizeQty(payload.qty ?? 1, targetUnit);
   const cleanNote = String(payload.note ?? '').trim();
   const catalogRef = payload.catalogRef
     ? {
@@ -190,6 +439,8 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
 
   const normTarget = normalizeItemName(cleanName);
   const existing = list.find((item) => {
+    const itemShop = item.shopId || DEFAULT_SHOP_ID;
+    if (itemShop !== targetShopId) return false;
     if (catalogRef?.baseId && item.catalogRef?.baseId === catalogRef.baseId) {
       return true;
     }
@@ -207,20 +458,26 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
   if (existing) {
     if (existing.status === 'done' || existing.status === 'out_of_stock') {
       existing.status = 'open';
-      existing.qty = payload.reactivateQty !== undefined ? Math.max(1, Math.round(payload.reactivateQty) || 1) : 1;
       existing.name = cleanName;
       if (catalogRef) {
         existing.catalogRef = catalogRef;
         existing.note = cleanNote;
         existing.category = resolvedCategory;
-      } else if (cleanNote) {
-        existing.note = cleanNote;
+        existing.unit = targetUnit;
+        existing.qty = sanitizeQty(payload.reactivateQty ?? payload.qty ?? 1, targetUnit);
+      } else {
+        existing.unit = payload.unit !== undefined ? targetUnit : normalizeUnit(existing.unit);
+        existing.qty =
+          payload.reactivateQty !== undefined
+            ? sanitizeQty(payload.reactivateQty, existing.unit)
+            : 1;
+        if (cleanNote) existing.note = cleanNote;
       }
       existing.updatedAt = now;
       return { item: existing, action: 'reactivated' };
     }
 
-    existing.qty = Math.max(1, (existing.qty || 1) + qtyToAdd);
+    existing.qty = roundQty(sanitizeQty(existing.qty, existing.unit) + qtyToAdd);
     if (catalogRef && !existing.catalogRef) {
       existing.catalogRef = catalogRef;
     }
@@ -233,9 +490,11 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
 
   const newItem = {
     id: createId('item'),
+    shopId: targetShopId,
     catalogRef,
     name: cleanName,
     qty: qtyToAdd,
+    unit: targetUnit,
     note: cleanNote,
     category: resolvedCategory,
     status: 'open',
@@ -286,7 +545,8 @@ function openDatabase() {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB konnte nicht geöffnet werden.'));
+    request.onerror = () =>
+      reject(request.error || new Error('IndexedDB konnte nicht geöffnet werden.'));
   });
 }
 
@@ -329,38 +589,6 @@ export function deleteScanPhotosForClient(clientId) {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
-}
-
-function ensureStateIntegrity(loaded) {
-  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.clients) || loaded.clients.length === 0) {
-    return createDefaultState();
-  }
-  const normalized = {
-    schemaVersion: loaded.schemaVersion || 1,
-    activeClientId: loaded.activeClientId,
-    clients: loaded.clients,
-    baseCatalog: Array.isArray(loaded.baseCatalog) ? loaded.baseCatalog : [],
-    clientCatalog: Array.isArray(loaded.clientCatalog) ? loaded.clientCatalog : [],
-    shoppingLists: loaded.shoppingLists && typeof loaded.shoppingLists === 'object' ? loaded.shoppingLists : {},
-    learnedCategories:
-      loaded.learnedCategories && typeof loaded.learnedCategories === 'object'
-        ? loaded.learnedCategories
-        : {},
-    settings: {
-      wakeLockEnabled: loaded.settings?.wakeLockEnabled ?? true,
-      doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
-    },
-  };
-
-  if (!normalized.clients.some((c) => c.id === normalized.activeClientId)) {
-    normalized.activeClientId = normalized.clients[0].id;
-  }
-  for (const client of normalized.clients) {
-    if (!Array.isArray(normalized.shoppingLists[client.id])) {
-      normalized.shoppingLists[client.id] = [];
-    }
-  }
-  return normalized;
 }
 
 function persistRoot() {
@@ -426,7 +654,11 @@ export async function init() {
   db = await openDatabase();
   const saved = await idbGet(STORE_APP_STATE, KEY_ROOT);
   if (saved) {
-    state = ensureStateIntegrity(saved);
+    const result = migrateState(saved);
+    state = result.state;
+    if (result.migrated) {
+      await idbPut(STORE_APP_STATE, KEY_ROOT, cloneDeep(state));
+    }
   } else {
     state = createDefaultState();
     await idbPut(STORE_APP_STATE, KEY_ROOT, cloneDeep(state));
@@ -464,6 +696,19 @@ export function getActiveClient() {
   return state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
 }
 
+export function getClientById(clientId = state?.activeClientId) {
+  if (!state || !clientId) return null;
+  return state.clients.find((c) => c.id === clientId) || null;
+}
+
+export function getActiveShop(clientId = state?.activeClientId) {
+  const client = getClientById(clientId);
+  if (!client || !Array.isArray(client.shops) || client.shops.length === 0) {
+    return { id: DEFAULT_SHOP_ID, name: DEFAULT_SHOP_NAME };
+  }
+  return client.shops.find((s) => s.id === client.activeShopId) || client.shops[0];
+}
+
 export function getListForClient(clientId = state?.activeClientId) {
   if (!state || !clientId) return [];
   if (!Array.isArray(state.shoppingLists[clientId])) {
@@ -472,8 +717,21 @@ export function getListForClient(clientId = state?.activeClientId) {
   return state.shoppingLists[clientId];
 }
 
+export function getListForShop(
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  const list = getListForClient(clientId);
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  return list.filter((item) => (item.shopId || DEFAULT_SHOP_ID) === targetShop);
+}
+
+export function getOpenCountForShop(clientId, shopId) {
+  return getListForShop(clientId, shopId).filter((i) => i.status === 'open').length;
+}
+
 export function getActiveList() {
-  return getListForClient(state?.activeClientId);
+  return getListForShop(state?.activeClientId, getActiveShop(state?.activeClientId)?.id);
 }
 
 // --- Mandanten ---
@@ -493,6 +751,8 @@ export function addClient({ name, color, switchTo = true }) {
     id: createId('client'),
     name: cleanName,
     color: chosenColor,
+    shops: createDefaultShops(),
+    activeShopId: DEFAULT_SHOP_ID,
     createdAt: Date.now(),
   };
   state.clients.push(client);
@@ -532,6 +792,72 @@ export function deleteClient(clientId) {
   return true;
 }
 
+// --- Geschäfts-Listen pro Klient ---
+
+export function setActiveShop(shopId, clientId = state?.activeClientId) {
+  const client = getClientById(clientId);
+  if (!client || client.activeShopId === shopId) return;
+  if (!client.shops.some((s) => s.id === shopId)) return;
+  client.activeShopId = shopId;
+  commit();
+}
+
+export function addShop({ name, switchTo = true }, clientId = state?.activeClientId) {
+  const client = getClientById(clientId);
+  const cleanName = String(name ?? '').trim();
+  if (!client || !cleanName) return null;
+
+  const norm = normalizeItemName(cleanName);
+  const existing = client.shops.find((s) => normalizeItemName(s.name) === norm);
+  if (existing) {
+    if (switchTo && client.activeShopId !== existing.id) {
+      client.activeShopId = existing.id;
+      commit();
+    }
+    return { shop: existing, created: false };
+  }
+
+  const shop = {
+    id: createId('shop'),
+    name: cleanName,
+  };
+  client.shops.push(shop);
+  if (switchTo) {
+    client.activeShopId = shop.id;
+  }
+  commit();
+  return { shop, created: true };
+}
+
+export function renameShop(shopId, newName, clientId = state?.activeClientId) {
+  const client = getClientById(clientId);
+  const cleanName = String(newName ?? '').trim();
+  if (!client || !cleanName) return null;
+  const shop = client.shops.find((s) => s.id === shopId);
+  if (!shop) return null;
+  shop.name = cleanName;
+  commit();
+  return shop;
+}
+
+export function deleteShop(shopId, clientId = state?.activeClientId) {
+  const client = getClientById(clientId);
+  if (!client || client.shops.length <= 1) return false;
+  const idx = client.shops.findIndex((s) => s.id === shopId);
+  if (idx === -1) return false;
+
+  client.shops.splice(idx, 1);
+  const list = getListForClient(client.id);
+  state.shoppingLists[client.id] = list.filter(
+    (item) => (item.shopId || DEFAULT_SHOP_ID) !== shopId
+  );
+  if (client.activeShopId === shopId) {
+    client.activeShopId = client.shops[0].id;
+  }
+  commit();
+  return true;
+}
+
 // --- Katalog & Klienten-Overrides ---
 
 export function getMergedCatalog(clientId = state?.activeClientId) {
@@ -549,7 +875,14 @@ export function learnCategory(name, categoryId) {
   state.learnedCategories[key] = categoryId;
 }
 
-export function addBaseItem({ name, category, defaultQty = 1, note = '', learn = false }) {
+export function addBaseItem({
+  name,
+  category,
+  defaultQty = 1,
+  unit = '',
+  note = '',
+  learn = false,
+}) {
   const cleanName = String(name ?? '').trim();
   if (!cleanName) return null;
 
@@ -558,14 +891,16 @@ export function addBaseItem({ name, category, defaultQty = 1, note = '', learn =
   const resolvedCat = isValidCategory(category)
     ? category
     : categorizeItem(cleanName, state.learnedCategories);
+  const cleanUnit = normalizeUnit(unit);
   const cleanNote = String(note ?? '').trim();
-  const cleanQty = Math.max(1, Math.round(Number(defaultQty)) || 1);
+  const cleanQty = sanitizeQty(defaultQty, cleanUnit);
   const now = Date.now();
 
   if (existing) {
     existing.name = cleanName;
     existing.category = resolvedCat;
     existing.defaultQty = cleanQty;
+    existing.unit = cleanUnit;
     existing.note = cleanNote;
     existing.updatedAt = now;
     if (learn) learnCategory(cleanName, resolvedCat);
@@ -578,6 +913,7 @@ export function addBaseItem({ name, category, defaultQty = 1, note = '', learn =
     name: cleanName,
     category: resolvedCat,
     defaultQty: cleanQty,
+    unit: cleanUnit,
     note: cleanNote,
     createdAt: now,
     updatedAt: now,
@@ -588,7 +924,10 @@ export function addBaseItem({ name, category, defaultQty = 1, note = '', learn =
   return item;
 }
 
-export function updateBaseItem(baseId, { name, category, defaultQty, note, learn = false }) {
+export function updateBaseItem(
+  baseId,
+  { name, category, defaultQty, unit, note, learn = false }
+) {
   const item = state.baseCatalog.find((b) => b.id === baseId);
   if (!item) return null;
 
@@ -599,8 +938,11 @@ export function updateBaseItem(baseId, { name, category, defaultQty, note, learn
     item.category = category;
     if (learn || changed) learnCategory(item.name, category);
   }
+  if (unit !== undefined) {
+    item.unit = normalizeUnit(unit);
+  }
   if (defaultQty !== undefined) {
-    item.defaultQty = Math.max(1, Math.round(Number(defaultQty)) || 1);
+    item.defaultQty = sanitizeQty(defaultQty, item.unit);
   }
   if (note !== undefined) {
     item.note = String(note).trim();
@@ -622,29 +964,33 @@ export function deleteBaseItem(baseId) {
 export function upsertClientOverride(
   clientId,
   baseRefId,
-  { name, category, defaultQty, note, hidden = false }
+  { name, category, defaultQty, unit, note, hidden = false }
 ) {
   const base = state.baseCatalog.find((b) => b.id === baseRefId);
   if (!base) return null;
 
+  const baseUnit = normalizeUnit(base.unit);
   const cleanName = name !== undefined && name !== null ? String(name).trim() : base.name;
   const cleanCategory = isValidCategory(category) ? category : base.category;
+  const cleanUnit = unit !== undefined && unit !== null ? normalizeUnit(unit) : baseUnit;
   const cleanQty =
     defaultQty !== undefined && defaultQty !== null
-      ? Math.max(1, Math.round(Number(defaultQty)) || 1)
-      : base.defaultQty;
+      ? sanitizeQty(defaultQty, cleanUnit)
+      : sanitizeQty(base.defaultQty, baseUnit);
   const cleanNote = note !== undefined && note !== null ? String(note).trim() : base.note;
 
   const diffName = cleanName && cleanName !== base.name ? cleanName : null;
   const diffCategory = cleanCategory !== base.category ? cleanCategory : null;
-  const diffQty = cleanQty !== base.defaultQty ? cleanQty : null;
-  // Wichtig: Wenn Basis-Notiz vorhanden ist und Klient sie leert (""), bleibt "" als expliziter Override!
+  const diffUnit = cleanUnit !== baseUnit ? cleanUnit : null;
+  const diffQty = cleanQty !== sanitizeQty(base.defaultQty, baseUnit) ? cleanQty : null;
+  // Wenn Basis-Notiz vorhanden ist und Klient sie leert (""), bleibt "" als expliziter Override!
   const diffNote = cleanNote !== base.note ? cleanNote : null;
 
   const hasAnyOverride =
     Boolean(hidden) ||
     diffName !== null ||
     diffCategory !== null ||
+    diffUnit !== null ||
     diffQty !== null ||
     diffNote !== null;
 
@@ -670,6 +1016,7 @@ export function upsertClientOverride(
     existing.name = diffName;
     existing.category = diffCategory;
     existing.defaultQty = diffQty;
+    existing.unit = diffUnit;
     existing.note = diffNote;
     existing.hidden = Boolean(hidden);
     existing.updatedAt = now;
@@ -684,6 +1031,7 @@ export function upsertClientOverride(
     name: diffName,
     category: diffCategory,
     defaultQty: diffQty,
+    unit: diffUnit,
     note: diffNote,
     hidden: Boolean(hidden),
     updatedAt: now,
@@ -705,7 +1053,7 @@ export function resetClientOverride(clientId, baseRefId) {
 
 export function addClientOnlyItem(
   clientId,
-  { name, category, defaultQty = 1, note = '', learn = false }
+  { name, category, defaultQty = 1, unit = '', note = '', learn = false }
 ) {
   const cleanName = String(name ?? '').trim();
   if (!cleanName) return null;
@@ -713,13 +1061,15 @@ export function addClientOnlyItem(
   const resolvedCat = isValidCategory(category)
     ? category
     : categorizeItem(cleanName, state.learnedCategories);
+  const cleanUnit = normalizeUnit(unit);
   const item = {
     id: createId('cli'),
     clientId,
     baseRefId: null,
     name: cleanName,
     category: resolvedCat,
-    defaultQty: Math.max(1, Math.round(Number(defaultQty)) || 1),
+    defaultQty: sanitizeQty(defaultQty, cleanUnit),
+    unit: cleanUnit,
     note: String(note ?? '').trim(),
     hidden: false,
     updatedAt: Date.now(),
@@ -732,7 +1082,7 @@ export function addClientOnlyItem(
 
 export function updateClientOnlyItem(
   clientItemId,
-  { name, category, defaultQty, note, learn = false }
+  { name, category, defaultQty, unit, note, learn = false }
 ) {
   const item = state.clientCatalog.find(
     (entry) => entry.id === clientItemId && entry.baseRefId === null
@@ -746,8 +1096,11 @@ export function updateClientOnlyItem(
     item.category = category;
     if (learn || changed) learnCategory(item.name, category);
   }
+  if (unit !== undefined) {
+    item.unit = normalizeUnit(unit);
+  }
   if (defaultQty !== undefined) {
-    item.defaultQty = Math.max(1, Math.round(Number(defaultQty)) || 1);
+    item.defaultQty = sanitizeQty(defaultQty, item.unit);
   }
   if (note !== undefined) {
     item.note = String(note).trim();
@@ -765,22 +1118,26 @@ export function deleteClientItem(clientItemId) {
   return true;
 }
 
-// --- Einkaufsliste ---
+// --- Einkaufsliste (geschäftsbezogen & mit Einheiten) ---
 
 export function addListItem(
   {
     name,
     qty = 1,
+    unit = '',
     note = '',
     category,
     catalogRef = null,
     alsoSaveToCatalog = null,
+    shopId,
   },
   clientId = state?.activeClientId
 ) {
   const cleanName = String(name ?? '').trim();
   if (!cleanName || !clientId) return null;
 
+  const targetShopId = shopId || getActiveShop(clientId).id;
+  const cleanUnit = normalizeUnit(unit);
   let resolvedRef = catalogRef;
   const resolvedCategory = isValidCategory(category)
     ? category
@@ -791,6 +1148,7 @@ export function addListItem(
       name: cleanName,
       category: resolvedCategory,
       defaultQty: qty,
+      unit: cleanUnit,
       note,
     });
     if (base) {
@@ -801,6 +1159,7 @@ export function addListItem(
       name: cleanName,
       category: resolvedCategory,
       defaultQty: qty,
+      unit: cleanUnit,
       note,
     });
     if (cli) {
@@ -812,8 +1171,10 @@ export function addListItem(
   const result = applyAddListItem(
     list,
     {
+      shopId: targetShopId,
       name: cleanName,
       qty,
+      unit: cleanUnit,
       note,
       category: resolvedCategory,
       catalogRef: resolvedRef,
@@ -826,9 +1187,58 @@ export function addListItem(
   return result;
 }
 
+/**
+ * 1-Tap-Toggle für die Auswahlliste (bezogen auf aktiven Klienten & aktives Geschäft):
+ * - Bereits 'open' im Geschäft -> von Liste entfernen (mit Undo-Snapshot)
+ * - Noch nicht offen (oder 'done'/'out_of_stock') -> mit Standardmenge/-einheit hinzufügen bzw. reaktivieren
+ */
+export function toggleCatalogItemInShop(
+  catalogItem,
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  if (!catalogItem || !clientId) return null;
+  const targetShopId = shopId || DEFAULT_SHOP_ID;
+  const list = getListForClient(clientId);
+  const normName = normalizeItemName(catalogItem.name);
+
+  const existing = list.find((entry) => {
+    if ((entry.shopId || DEFAULT_SHOP_ID) !== targetShopId) return false;
+    if (catalogItem.baseId && entry.catalogRef?.baseId === catalogItem.baseId) return true;
+    if (
+      catalogItem.clientItemId &&
+      entry.catalogRef?.clientItemId === catalogItem.clientItemId
+    ) {
+      return true;
+    }
+    return normalizeItemName(entry.name) === normName;
+  });
+
+  if (existing && existing.status === 'open') {
+    const removedRes = removeListItem(existing.id, clientId);
+    return removedRes ? { action: 'removed', ...removedRes } : null;
+  }
+
+  return addListItem(
+    {
+      shopId: targetShopId,
+      name: catalogItem.name,
+      qty: catalogItem.defaultQty || 1,
+      unit: catalogItem.unit || '',
+      note: catalogItem.note || '',
+      category: catalogItem.category,
+      catalogRef: {
+        baseId: catalogItem.baseId ?? null,
+        clientItemId: catalogItem.clientItemId ?? null,
+      },
+    },
+    clientId
+  );
+}
+
 export function updateListItem(
   itemId,
-  { name, qty, note, category, status },
+  { name, qty, unit, note, category, status },
   clientId = state?.activeClientId
 ) {
   const list = getListForClient(clientId);
@@ -838,8 +1248,11 @@ export function updateListItem(
   let categoryLearned = false;
   const cleanName = String(name ?? item.name).trim();
   if (cleanName) item.name = cleanName;
+  if (unit !== undefined) {
+    item.unit = normalizeUnit(unit);
+  }
   if (qty !== undefined) {
-    item.qty = Math.max(1, Math.round(Number(qty)) || 1);
+    item.qty = sanitizeQty(qty, item.unit);
   }
   if (note !== undefined) {
     item.note = String(note).trim();
@@ -863,9 +1276,39 @@ export function setItemQty(itemId, newQty, clientId = state?.activeClientId) {
   const list = getListForClient(clientId);
   const item = list.find((entry) => entry.id === itemId);
   if (!item) return null;
-  const clamped = Math.max(1, Math.round(Number(newQty)) || 1);
-  if (item.qty === clamped) return item;
-  item.qty = clamped;
+  const sanitized = sanitizeQty(newQty, item.unit);
+  if (item.qty === sanitized) return item;
+  item.qty = sanitized;
+  item.updatedAt = Date.now();
+  commit();
+  return item;
+}
+
+export function setItemQtyAndUnit(
+  itemId,
+  newQty,
+  newUnit,
+  clientId = state?.activeClientId
+) {
+  const list = getListForClient(clientId);
+  const item = list.find((entry) => entry.id === itemId);
+  if (!item) return null;
+  const cleanUnit = normalizeUnit(newUnit);
+  const sanitized = sanitizeQty(newQty, cleanUnit);
+  item.unit = cleanUnit;
+  item.qty = sanitized;
+  item.updatedAt = Date.now();
+  commit();
+  return item;
+}
+
+export function stepListItemQty(itemId, direction, clientId = state?.activeClientId) {
+  const list = getListForClient(clientId);
+  const item = list.find((entry) => entry.id === itemId);
+  if (!item) return null;
+  const next = stepQty(item.qty, item.unit, direction);
+  if (next === item.qty) return item;
+  item.qty = next;
   item.updatedAt = Date.now();
   commit();
   return item;
@@ -904,24 +1347,40 @@ export function restoreListSnapshot(clientId, itemsSnapshot) {
   commit();
 }
 
-export function clearDoneItems(clientId = state?.activeClientId) {
+export function clearDoneItems(
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  const targetShop = shopId || DEFAULT_SHOP_ID;
   const list = getListForClient(clientId);
-  const hasDone = list.some((entry) => entry.status === 'done');
+  const hasDone = list.some(
+    (entry) => (entry.shopId || DEFAULT_SHOP_ID) === targetShop && entry.status === 'done'
+  );
   if (!hasDone) return null;
 
   const previousList = cloneDeep(list);
-  state.shoppingLists[clientId] = list.filter((entry) => entry.status !== 'done');
+  state.shoppingLists[clientId] = list.filter(
+    (entry) => !((entry.shopId || DEFAULT_SHOP_ID) === targetShop && entry.status === 'done')
+  );
   commit();
   return { previousList, clientId };
 }
 
-export function clearShoppingList(clientId = state?.activeClientId) {
+export function clearShoppingList(
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  const targetShop = shopId || DEFAULT_SHOP_ID;
   const list = getListForClient(clientId);
   const previousList = cloneDeep(list);
-  state.shoppingLists[clientId] = [];
-  deleteScanPhotosForClient(clientId).catch((err) => {
-    console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
-  });
+  state.shoppingLists[clientId] = list.filter(
+    (entry) => (entry.shopId || DEFAULT_SHOP_ID) !== targetShop
+  );
+  if (state.shoppingLists[clientId].length === 0) {
+    deleteScanPhotosForClient(clientId).catch((err) => {
+      console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
+    });
+  }
   commit();
   return { previousList, clientId };
 }

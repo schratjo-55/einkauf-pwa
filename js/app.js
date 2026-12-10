@@ -25,11 +25,13 @@ function renderApp() {
 function handleAddResultFeedback(result) {
   if (!result) return;
   if (result.action === 'reactivated') {
-    ui.showSnackbar(`„${result.item.name}“ wieder auf Offen (1×) gesetzt`, {
-      durationMs: 2800,
+    const qtyLabel = store.formatQty(result.item.qty, result.item.unit);
+    ui.showSnackbar(`„${result.item.name}“ wieder auf Offen (${qtyLabel}) gesetzt`, {
+      durationMs: 2600,
     });
   } else if (result.action === 'incremented') {
-    ui.showSnackbar(`„${result.item.name}“ auf ${result.item.qty}× erhöht`, {
+    const qtyLabel = store.formatQty(result.item.qty, result.item.unit);
+    ui.showSnackbar(`„${result.item.name}“ auf ${qtyLabel} erhöht`, {
       durationMs: 2200,
     });
   }
@@ -70,21 +72,14 @@ const actions = {
       const normQ = normalizeItemName(query);
       const exact = merged.find((m) => normalizeItemName(m.name) === normQ);
       if (exact) {
-        const res = store.addListItem({
-          name: exact.name,
-          qty: exact.defaultQty || 1,
-          note: exact.note,
-          category: exact.category,
-          catalogRef: { baseId: exact.baseId, clientItemId: exact.clientItemId },
-        });
-        handleAddResultFeedback(res);
+        actions.onToggleCatalogItem(exact);
       } else {
         actions.onOpenNewCatalogItem(query);
       }
       return;
     }
 
-    // Tab Einkaufsliste: Exakten Katalog-Treffer nutzen (inkl. Klienten-Override) oder neu anlegen
+    // Tab Einkaufsliste: Exakten Katalog-Treffer nutzen (inkl. Klienten-Override & Einheit) oder neu anlegen
     const merged = store.getMergedCatalog();
     const normQ = normalizeItemName(query);
     const exact = merged.find((m) => normalizeItemName(m.name) === normQ);
@@ -94,6 +89,7 @@ const actions = {
       res = store.addListItem({
         name: exact.name,
         qty: exact.defaultQty || 1,
+        unit: exact.unit || '',
         note: exact.note,
         category: exact.category,
         catalogRef: { baseId: exact.baseId, clientItemId: exact.clientItemId },
@@ -102,6 +98,7 @@ const actions = {
       res = store.addListItem({
         name: query,
         qty: 1,
+        unit: '',
         note: '',
         alsoSaveToCatalog: 'base',
       });
@@ -117,6 +114,7 @@ const actions = {
     const res = store.addListItem({
       name: catalogItem.name,
       qty: catalogItem.defaultQty || 1,
+      unit: catalogItem.unit || '',
       note: catalogItem.note,
       category: catalogItem.category,
       catalogRef: {
@@ -130,23 +128,19 @@ const actions = {
     handleAddResultFeedback(res);
   },
 
-  onAddFromCatalog(catalogItem) {
-    const res = store.addListItem({
-      name: catalogItem.name,
-      qty: catalogItem.defaultQty || 1,
-      note: catalogItem.note,
-      category: catalogItem.category,
-      catalogRef: {
-        baseId: catalogItem.baseId,
-        clientItemId: catalogItem.clientItemId,
-      },
-    });
-    if (res?.action === 'added') {
-      ui.showSnackbar(`„${res.item.name}“ zur Einkaufsliste hinzugefügt`, {
-        durationMs: 2200,
+  onToggleCatalogItem(catalogItem) {
+    const res = store.toggleCatalogItemInShop(catalogItem);
+    if (!res) return;
+    if (res.action === 'removed') {
+      ui.showSnackbar(`„${res.removed.name}“ von Liste entfernt`, {
+        undoLabel: 'Rückgängig',
+        durationMs: 4500,
+        onUndo: () => store.restoreListSnapshot(res.clientId, res.previousList),
       });
     } else {
-      handleAddResultFeedback(res);
+      ui.showSnackbar(`„${res.item.name}“ auf Liste`, {
+        durationMs: 1800,
+      });
     }
   },
 
@@ -185,8 +179,44 @@ const actions = {
     });
   },
 
-  onChangeQty(itemId, newQty) {
-    store.setItemQty(itemId, newQty);
+  onStepQty(itemId, direction) {
+    store.stepListItemQty(itemId, direction);
+  },
+
+  onOpenQtyUnitSheet(item) {
+    ui.openQtyUnitSheet(item);
+  },
+
+  onSaveQtyAndUnit(itemId, qty, unit) {
+    store.setItemQtyAndUnit(itemId, qty, unit);
+  },
+
+  onSelectShop(shopId) {
+    store.setActiveShop(shopId);
+    viewState.suggestionsOpen = false;
+    renderApp();
+  },
+
+  onOpenShopsSheet() {
+    ui.openShopsSheet(store.getState());
+  },
+
+  onAddShop(name) {
+    const res = store.addShop({ name, switchTo: true });
+    if (res?.shop) {
+      ui.showSnackbar(`Geschäft „${res.shop.name}“ aktiv`, { durationMs: 2000 });
+    }
+  },
+
+  onRenameShop(shopId, name) {
+    store.renameShop(shopId, name);
+  },
+
+  onDeleteShop(shopId) {
+    const deleted = store.deleteShop(shopId);
+    if (deleted) {
+      ui.showSnackbar('Geschäft gelöscht', { durationMs: 2200 });
+    }
   },
 
   onToggleDoneSection(isOpen) {
@@ -201,6 +231,7 @@ const actions = {
     const res = store.updateListItem(item.id, {
       name: updated.name,
       qty: updated.qty,
+      unit: updated.unit,
       note: updated.note,
       category: updated.category,
       status: updated.status,
@@ -209,6 +240,8 @@ const actions = {
       store.upsertClientOverride(store.getState().activeClientId, item.catalogRef.baseId, {
         name: updated.name,
         category: updated.category,
+        defaultQty: updated.qty,
+        unit: updated.unit,
         note: updated.note,
       });
       ui.showSnackbar('Artikel & Klienten-Override gespeichert', { durationMs: 2500 });
@@ -279,6 +312,7 @@ const actions = {
       item: null,
       initialName,
       activeClient: store.getActiveClient(),
+      activeShop: store.getActiveShop(),
       learnedCategories: store.getState().learnedCategories,
     });
   },
@@ -288,6 +322,7 @@ const actions = {
       mode: 'edit',
       item: catalogItem,
       activeClient: store.getActiveClient(),
+      activeShop: store.getActiveShop(),
       learnedCategories: store.getState().learnedCategories,
     });
   },
@@ -301,6 +336,7 @@ const actions = {
           name: payload.name,
           category: payload.category,
           defaultQty: payload.defaultQty,
+          unit: payload.unit,
           note: payload.note,
           learn: payload.learn,
         });
@@ -310,6 +346,7 @@ const actions = {
           name: payload.name,
           category: payload.category,
           defaultQty: payload.defaultQty,
+          unit: payload.unit,
           note: payload.note,
           learn: payload.learn,
         });
@@ -320,6 +357,7 @@ const actions = {
         store.addListItem({
           name: payload.name,
           qty: payload.defaultQty,
+          unit: payload.unit,
           note: payload.note,
           category: payload.category,
           catalogRef,
@@ -336,6 +374,7 @@ const actions = {
         name: payload.name,
         category: payload.category,
         defaultQty: payload.defaultQty,
+        unit: payload.unit,
         note: payload.note,
       });
       ui.showSnackbar('Klienten-Override gespeichert', { durationMs: 2200 });
@@ -344,6 +383,7 @@ const actions = {
         name: payload.name,
         category: payload.category,
         defaultQty: payload.defaultQty,
+        unit: payload.unit,
         note: payload.note,
         learn: payload.learn,
       });
@@ -353,6 +393,7 @@ const actions = {
         name: payload.name,
         category: payload.category,
         defaultQty: payload.defaultQty,
+        unit: payload.unit,
         note: payload.note,
         learn: payload.learn,
       });
