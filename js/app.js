@@ -5,6 +5,7 @@
 
 import * as store from './store.js';
 import { createUI } from './ui.js';
+import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import { normalizeItemName } from './categories.js';
 
 const viewState = {
@@ -15,6 +16,8 @@ const viewState = {
 };
 
 let ui = null;
+let photoViewer = null;
+let photoFileInput = null;
 
 function renderApp() {
   const state = store.getState();
@@ -192,6 +195,7 @@ const actions = {
   },
 
   onSelectShop(shopId) {
+    photoViewer?.close();
     store.setActiveShop(shopId);
     viewState.suggestionsOpen = false;
     renderApp();
@@ -285,6 +289,7 @@ const actions = {
   },
 
   onSelectClient(clientId) {
+    photoViewer?.close();
     store.setActiveClient(clientId);
     viewState.suggestionsOpen = false;
     renderApp();
@@ -421,13 +426,110 @@ const actions = {
     ui.openMenuSheet(store.getState(), info);
   },
 
+  // Erweiterbarer Kamera-/Foto-Einstieg (M4 dockt hier optional „Mit KI auslesen“ an)
   onCameraClick() {
-    ui.showSnackbar('Zettel-Scan folgt in Meilenstein 3', { durationMs: 2600 });
+    const count = store.getPhotoCountForShop();
+    if (count > 0) {
+      actions.onOpenPhotoViewer();
+    } else {
+      triggerPhotoPicker();
+    }
+  },
+
+  async onOpenPhotoViewer(initialIndex = 0) {
+    const client = store.getActiveClient();
+    const shop = store.getActiveShop();
+    if (!client || !shop || !photoViewer) return;
+    const photos = await store.getScanPhotosForShop(client.id, shop.id);
+    if (photos.length === 0) {
+      triggerPhotoPicker();
+      return;
+    }
+    const title =
+      shop.id === store.DEFAULT_SHOP_ID
+        ? `Zettel · ${client.name}`
+        : `${shop.name} · ${client.name}`;
+    photoViewer.open({ photos, initialIndex, title });
   },
 };
 
+function triggerPhotoPicker() {
+  if (!photoFileInput) return;
+  photoFileInput.value = '';
+  photoFileInput.click();
+}
+
+async function handlePhotoFileSelected(file) {
+  if (!file) return;
+  const client = store.getActiveClient();
+  const shop = store.getActiveShop();
+  if (!client || !shop) return;
+
+  try {
+    const { blob, width, height } = await preparePhotoBlob(file);
+    await store.saveScanPhoto({
+      clientId: client.id,
+      shopId: shop.id,
+      blob,
+      width,
+      height,
+    });
+    const photos = await store.getScanPhotosForShop(client.id, shop.id);
+    const title =
+      shop.id === store.DEFAULT_SHOP_ID
+        ? `Zettel · ${client.name}`
+        : `${shop.name} · ${client.name}`;
+
+    if (photoViewer.isOpen()) {
+      photoViewer.setPhotos(photos, photos.length - 1);
+    } else {
+      photoViewer.open({ photos, initialIndex: photos.length - 1, title });
+    }
+  } catch (err) {
+    console.error('Foto konnte nicht verarbeitet werden:', err);
+    ui.showSnackbar('Foto konnte nicht geladen werden.', { durationMs: 3200 });
+  }
+}
+
 async function bootstrap() {
   ui = createUI(actions);
+  photoFileInput = document.getElementById('photo-file-input');
+  photoViewer = createPhotoViewer({
+    rootEl: document.getElementById('photo-viewer-root'),
+    onUpdateStrokes(photoId, strokes) {
+      store.updateScanPhotoStrokes(photoId, strokes);
+    },
+    onRequestAddPhoto() {
+      triggerPhotoPicker();
+    },
+    async onDeletePhoto(photoId) {
+      const client = store.getActiveClient();
+      const shop = store.getActiveShop();
+      await store.deleteScanPhoto(photoId);
+      if (!client || !shop) {
+        photoViewer.close();
+        return;
+      }
+      const remaining = await store.getScanPhotosForShop(client.id, shop.id);
+      if (remaining.length === 0) {
+        photoViewer.close();
+      } else {
+        photoViewer.setPhotos(remaining, Math.max(0, remaining.length - 1));
+      }
+      ui.showSnackbar('Foto gelöscht', { durationMs: 2200 });
+    },
+  });
+
+  if (photoFileInput) {
+    photoFileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      photoFileInput.value = '';
+      if (file) {
+        handlePhotoFileSelected(file);
+      }
+    });
+  }
+
   store.subscribe(() => renderApp());
   try {
     await store.init();

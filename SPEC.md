@@ -33,8 +33,9 @@ Die **EinkaufsApp** ist eine rein lokale, offline-fähige Android-PWA zum Erstel
 └── js/
     ├── categories.js          # 10 Laufweg-Kategorien, AT-Wörterbuch, Matching, Collator
     ├── store.js               # IndexedDB (appState + scanPhotos), State-Logik, Import/Export
-    ├── scanner.js             # Kamera-Skalierung (Canvas), Gemini-2.5-Flash API-Client
-    ├── ui.js                  # DOM-Rendering, Bottom-Sheets, Swipe-Gesten, Snackbar, Lightbox
+    ├── photoViewer.js         # Offline-Foto-Zettel: Canvas-Skalierung (1600 px), Zoom, Pan & Textmarker
+    ├── scanner.js             # Optionaler BYOK Gemini-2.5-Flash API-Client (M4)
+    ├── ui.js                  # DOM-Rendering, Bottom-Sheets, Swipe-Gesten, Snackbar
     └── app.js                 # Bootstrap, Event-Orchestrierung, Wake Lock, SW-Registrierung
 ```
 
@@ -44,7 +45,8 @@ Die **EinkaufsApp** ist eine rein lokale, offline-fähige Android-PWA zum Erstel
 graph TD
     app["js/app.js (Orchestrator & Wake Lock)"] --> store["js/store.js (IndexedDB & State)"]
     app --> ui["js/ui.js (DOM, Gesten & Dialoge)"]
-    app --> scanner["js/scanner.js (Canvas & Gemini API)"]
+    app --> photoViewer["js/photoViewer.js (Zoom & Textmarker)"]
+    app --> scanner["js/scanner.js (Gemini API)"]
     app --> categories["js/categories.js (Kategorien & AT-Dict)"]
     store --> categories
     scanner --> categories
@@ -68,22 +70,28 @@ Enthält zwei getrennte Records:
 - Key `"secrets"`: Sensible lokale Zugangsdaten (`{ geminiApiKey: string }`), bewusst getrennt vom `"root"`-Record, damit der API-Key niemals versehentlich in ein JSON-Backup gelangt.
 
 #### 2. `scanPhotos` (`keyPath: "id"`, Index `by_clientId` auf `clientId`)
-Speichert temporäre, bereits auf max. 1280 px skalierte JPEG-`Blob`-Dateien von gescannten Einkaufszetteln getrennt vom App-State:
+Speichert echte, clientseitig auf max. **1600 px** längste Kante skalierte JPEG-`Blob`-Dateien (`quality: 0.82`) für Offline-Foto-Zettel pro `(clientId, shopId)` (inkl. mehrerer Seiten wie Vorder- und Rückseite) getrennt vom App-State:
 
 ```js
 /**
+ * @typedef {Object} PhotoStroke
+ * @property {Array<{ x: number, y: number }>} points // Normalisierte Koordinaten (0.0–1.0 relativ zu Bildbreite/-höhe)
+ * @property {number} widthRatio                      // Relative Strichbreite (Default ~0.025 = 2,5 % der Bildbreite)
+ *
  * @typedef {Object} ScanPhotoRecord
- * @property {string} id         // z. B. "photo_<uuid>"
- * @property {string} clientId   // Zugehöriger Klient
- * @property {Blob}   blob       // Skaliertes JPEG-Blob (image/jpeg)
- * @property {number} width      // Breite in px (<= 1280)
- * @property {number} height     // Höhe in px (<= 1280)
- * @property {number} createdAt  // Unix-Timestamp (ms)
+ * @property {string}        id         // z. B. "photo_<uuid>"
+ * @property {string}        clientId   // Zugehöriger Klient
+ * @property {string}        shopId     // Zugehöriges Geschäft dieses Klienten
+ * @property {Blob}          blob       // Skaliertes JPEG-Blob (image/jpeg, max. 1600 px, unverändert bei Strichen)
+ * @property {number}        width      // Breite in px (<= 1600)
+ * @property {number}        height     // Höhe in px (<= 1600)
+ * @property {PhotoStroke[]} strokes    // Durchstreich-Markierungen (sofort nach jedem Strich persistiert)
+ * @property {number}        createdAt  // Unix-Timestamp (ms)
  */
 ```
 
-- Anzeige im UI über `URL.createObjectURL(blob)` mit sauberem `URL.revokeObjectURL(...)` beim Schließen der Vorschau/Lightbox.
-- Werden automatisch vollständig gelöscht, sobald die Einkaufsliste des jeweiligen Klienten geleert wird (oder manuell in der Foto-Ansicht gelöscht).
+- Anzeige im Vollbild-Viewer (`js/photoViewer.js`) über `URL.createObjectURL(blob)` mit sauberem `URL.revokeObjectURL(...)` beim Seitenwechsel und Schließen.
+- **Kaskaden-Bereinigung:** Werden ein Klient oder ein Geschäft gelöscht (oder die Einkaufsliste des Geschäfts geleert), werden alle zugehörigen `scanPhotos` sauber aus IndexedDB entfernt.
 
 ### Datenmodell (`appState["root"]`)
 
@@ -272,7 +280,23 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 
 ---
 
-## 8. Zettel-Scan (BYOK mit Gemini 2.5 Flash)
+## 8. Offline-Foto-Zettel & optionaler KI-Zettel-Scan
+
+### 8.1 Offline-Foto-Zettel mit Zoom & Durchstreichen (100 % lokal, ohne API)
+- **Kamera- & Galerie-Auswahl:** Ein `<input type="file" accept="image/*">` bewusst **ohne** starres `capture`-Attribut, damit Android Chrome sowohl direkte Kameraaufnahme als auch bereits empfangene Galerie-/WhatsApp-Fotos anbietet.
+- **Kamera-Button & Schnellzugriff:**
+  - Sind für `(activeClientId, activeShopId)` noch keine Fotos gespeichert, öffnet ein Tap direkt die Foto-Auswahl und zeigt das gespeicherte Bild sofort im Vollbild-Viewer.
+  - Existieren bereits Fotos, zeigt der Kamera-Button ein Zähler-Badge (z. B. `1` oder `2`) und öffnet direkt den Vollbild-Viewer (inkl. `+ Foto`-Button für weitere Seiten). Zusätzlich erscheint oben in der Einkaufsliste ein kompakter Zettel-Chip (`Foto-Zettel (N)`).
+- **Clientseitige Skalierung (`js/photoViewer.js`):** EXIF-korrektes Laden via `createImageBitmap`, proportionale Canvas-Skalierung auf maximal **1600 px** längste Kante (kein Upscaling) und Speicherung als JPEG-`Blob` (`quality: 0.82`) in `scanPhotos`.
+- **Vollbild-Zettel-Viewer (`js/photoViewer.js`):**
+  - **Zwei Modi in einhandbedienbarer Bottom-Toolbar:**
+    - **Lesen / Zoomen (Standard beim Öffnen):** Pinch-to-Zoom (2 Finger, `1×`–`4×`), Doppeltipp (`1×` ↔ `2,5×`) und flüssiges 1-Finger-Panning ohne versehentliche Striche.
+    - **Abstreichen (Textmarker):** 1-Finger-Zeichnen mit halbtransparentem, leuchtend grünem Textmarker (`rgba(52, 211, 153, 0.52)`, runde Linienenden, relative Strichbreite ~2,5 % der Bildbreite) auf einem synchron skalierten Overlay-Canvas — auch im herangezoomten Zustand absolut positionstreu.
+  - **Persistenz:** Striche werden als normalisierte Koordinaten (`0.0`–`1.0`) sofort nach jedem Strich in IndexedDB gespeichert; das Original-`Blob` bleibt unverändert.
+  - **Aktionen:** Rückgängig (letzter Strich), Striche leeren (mit Bestätigung), `+ Foto`, Foto löschen (mit Sicherheitsabfrage), Seiten-Navigation (`1 / 2`) bei mehreren Fotos sowie striktes `URL.revokeObjectURL(...)` beim Schließen/Wechseln.
+
+### 8.2 Optionaler KI-Zettel-Scan (BYOK mit Gemini 2.5 Flash — M4)
+Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI als Text auslesen“, sobald ein lokaler API-Key hinterlegt ist):
 
 ### Ablauf
 1. **Kamera-Upload:** Tippen auf den Kamera-Button in der Daumenzone:
@@ -409,7 +433,8 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 ## 11. Modul-Schnittstellen (Kurzübersicht)
 
 - **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `AT_COLLATOR`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `compareDeAT(a, b)`.
-- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, `migrateState(loaded)`, Einheiten-Helfer (`UNITS`, `formatQty`, `stepQty`, `canDecreaseQty`, `parseDecimalQty`), Client- & Shop-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`, `getActiveShop`, `setActiveShop`, `addShop`, `renameShop`, `deleteShop`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `addBaseItem`, `updateBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteBaseItem`, `deleteClientItem`), Listen-Operationen (`getListForShop`, `addListItem`, `toggleCatalogItemInShop`, `updateListItem`, `setItemQty`, `setItemQtyAndUnit`, `stepListItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `updateSettings(partial)`, Foto-Operationen (`deleteScanPhotosForClient(clientId)`).
+- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, `migrateState(loaded)`, Einheiten-Helfer (`UNITS`, `formatQty`, `stepQty`, `canDecreaseQty`, `parseDecimalQty`), Client- & Shop-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`, `getActiveShop`, `setActiveShop`, `addShop`, `renameShop`, `deleteShop`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `addBaseItem`, `updateBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteBaseItem`, `deleteClientItem`), Listen-Operationen (`getListForShop`, `addListItem`, `toggleCatalogItemInShop`, `updateListItem`, `setItemQty`, `setItemQtyAndUnit`, `stepListItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `updateSettings(partial)`, Foto-Operationen (`saveScanPhoto`, `getScanPhotosForShop`, `getPhotoCountForShop`, `updateScanPhotoStrokes`, `deleteScanPhoto`, `deleteScanPhotosForShop`, `deleteScanPhotosForClient`, `normalizePhotoStrokes`).
+- **`js/photoViewer.js`:** `preparePhotoBlob(file, maxDim = 1600, quality = 0.82)`, `computeScaledDimensions`, `clientToNormalized`, `normalizedToCanvas`, `clampPan`, `zoomAroundPoint`, `appendPointToStroke`, `popLastStroke`, `clearAllStrokes`, `createPhotoViewer(options)`.
 - **`js/scanner.js`:** `prepareImageForScan(file, maxDim = 1280)`, `scanReceiptImage(base64Jpeg, apiKey, signal)`, `enrichScannedItems(rawItems, mergedCatalog, learnedCategories)`.
 - **`js/ui.js`:** Rendering-Funktionen für Header, Einkaufsliste, Auswahlliste, Suchvorschläge, Bottom-Sheets (Klienten, Artikel-Editor, Einstellungen, Bulk-Import, Scan-Vorschau, Bestätigungsdialog), Foto-Lightbox, Swipe-Binding, Undo-Snackbar, Toast-Meldungen.
 - **`js/app.js`:** Initialisierung, Zustandsbindung (`store.subscribe` → `ui.render`), Aktion-Handler, Scan-Workflow, Wake-Lock-Controller, Service-Worker-Registrierung.
@@ -425,3 +450,4 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
 5. **Auswahlliste (1-Tap-Toggle):** Aufgeräumte Katalog-Karten (keine Kategorie-Unterzeile, keine Ausverkauft-/Erledigt-Badges, kein Tab-Badge); 1-Tap toggelt offen auf aktiver Geschäfts-Liste (hinzufügen mit Standardmenge/-einheit bzw. entfernen mit 4,5-s-Undo-Snackbar).
 6. **Einheiten & Dezimalmengen:** `unit` (`""`, `"dag"`, `"g"`, `"kg"`, `"Pkg."`, `"l"`) mit einheitsabhängigen Schrittweiten (`±1`, `±5`, `±50`, `±0.5`, `±1`) und Direkt-Eingabe per Tap auf die Mengenangabe.
 7. **Geschäfts-Listen pro Klient:** `shops` + `activeShopId` je Klient (Standard/Migration: „Allgemein“), Chip-Leiste unter dem Header mit Schnellvorschlägen und Freitext; verlustfreie v1→v2 Migration in IndexedDB.
+8. **Offline-Foto-Zettel:** 100 % lokal in `scanPhotos` je `(clientId, shopId)` (max. 1600 px JPEG, Qualität `0.82`, mehrere Seiten möglich) mit Vollbild-Viewer (`js/photoViewer.js`, Modi *Lesen/Zoomen* & *Abstreichen*, normalisierte 0.0–1.0 Strich-Koordinaten, Kaskaden-Löschung bei Klienten-/Geschäfts-Löschung).

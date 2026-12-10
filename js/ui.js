@@ -21,6 +21,7 @@ import {
   getActiveShop,
   getListForShop,
   getOpenCountForShop,
+  getPhotoCountForShop,
   mergeCatalogForClient,
   normalizeUnit,
   parseDecimalQty,
@@ -151,6 +152,28 @@ const ICONS = {
       { tag: 'rect', x: '4', y: '13', width: '7', height: '7', rx: '1.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' },
       { tag: 'rect', x: '13', y: '13', width: '7', height: '7', rx: '1.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' },
     ]),
+  camera: () =>
+    createSvgIcon(
+      [
+        {
+          d: 'M4 8a2 2 0 0 1 2-2h2.2l1.4-2h4.8l1.4 2H18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linejoin': 'round',
+        },
+        {
+          tag: 'circle',
+          cx: '12',
+          cy: '13',
+          r: '3.5',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+        },
+      ],
+      'icon icon-sm'
+    ),
 };
 
 function el(tag, className, text) {
@@ -318,6 +341,7 @@ export function createUI(actions) {
     searchClearBtn: document.getElementById('search-clear-btn'),
     quickAddBtn: document.getElementById('quick-add-btn'),
     cameraBtn: document.getElementById('camera-btn'),
+    badgePhotos: document.getElementById('badge-photos'),
     tabList: document.getElementById('tab-list'),
     tabCatalog: document.getElementById('tab-catalog'),
     badgeList: document.getElementById('badge-list'),
@@ -490,9 +514,20 @@ export function createUI(actions) {
 
     const activeShop = getActiveShop(state.activeClientId);
     const openCount = getOpenCountForShop(state.activeClientId, activeShop.id);
+    const photoCount = getPhotoCountForShop(state.activeClientId, activeShop.id);
 
     dom.badgeList.textContent = String(openCount);
     dom.badgeList.hidden = openCount === 0;
+
+    dom.badgePhotos.textContent = String(photoCount);
+    dom.badgePhotos.hidden = photoCount === 0;
+    dom.cameraBtn.classList.toggle('has-photos', photoCount > 0);
+    dom.cameraBtn.setAttribute(
+      'aria-label',
+      photoCount > 0
+        ? `Foto-Zettel öffnen (${photoCount})`
+        : 'Foto-Zettel aufnehmen oder auswählen'
+    );
 
     const isList = viewState.activeTab === 'list';
     dom.tabList.classList.toggle('is-active', isList);
@@ -850,8 +885,22 @@ export function createUI(actions) {
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
     const activeShop = getActiveShop(state.activeClientId);
     const list = getListForShop(state.activeClientId, activeShop.id);
+    const photoCount = getPhotoCountForShop(state.activeClientId, activeShop.id);
 
     const frag = document.createDocumentFragment();
+
+    if (photoCount > 0) {
+      const chip = el('button', 'photo-banner-chip');
+      chip.type = 'button';
+      const left = el('span', 'photo-banner-left');
+      left.append(
+        ICONS.camera(),
+        el('span', '', photoCount === 1 ? 'Foto-Zettel (1)' : `Foto-Zettel (${photoCount})`)
+      );
+      chip.append(left, el('span', 'photo-banner-action', 'Öffnen ›'));
+      chip.addEventListener('click', () => actions.onOpenPhotoViewer());
+      frag.appendChild(chip);
+    }
 
     if (list.length === 0) {
       const empty = el('section', 'empty-state');
@@ -1930,11 +1979,11 @@ export function createUI(actions) {
 
       const m2Hint = el('div', 'info-card');
       m2Hint.append(
-        el('span', 'info-card-title', 'Meilenstein 2 (Teil A) aktiv'),
+        el('span', 'info-card-title', 'Meilenstein 2 komplett (inkl. Foto-Zettel)'),
         el(
           'span',
           '',
-          'Offline-Foto-Zettel (Teil B), Service Worker, Manifest/Icons, JSON-Backup, Bulk-Text-Import, Wake Lock und Gemini-Scan folgen als Nächstes.'
+          'Service Worker, Manifest/Icons, JSON-Backup, Bulk-Text-Import, Wake Lock und optionaler Gemini-Scan folgen in M3/M4.'
         )
       );
       body.appendChild(m2Hint);

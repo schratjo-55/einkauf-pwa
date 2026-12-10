@@ -505,12 +505,72 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
   return { item: newItem, action: 'added' };
 }
 
+// --- Pure Foto-Zettel- & Kaskaden-Helfer ---
+
+export const DEFAULT_STROKE_WIDTH_RATIO = 0.025;
+
+function clamp01(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(0, n));
+}
+
+export function normalizePhotoStrokes(strokes) {
+  if (!Array.isArray(strokes)) return [];
+  const result = [];
+  for (const stroke of strokes) {
+    if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) continue;
+    const points = [];
+    for (const pt of stroke.points) {
+      if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) continue;
+      points.push({ x: clamp01(pt.x), y: clamp01(pt.y) });
+    }
+    if (points.length === 0) continue;
+    const wr = Number(stroke.widthRatio);
+    result.push({
+      points,
+      widthRatio: Number.isFinite(wr) && wr > 0 && wr <= 0.2 ? wr : DEFAULT_STROKE_WIDTH_RATIO,
+    });
+  }
+  return result;
+}
+
+export function filterPhotosForShop(records, clientId, shopId = DEFAULT_SHOP_ID) {
+  if (!Array.isArray(records) || !clientId) return [];
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  return records
+    .filter(
+      (rec) =>
+        rec &&
+        rec.clientId === clientId &&
+        (rec.shopId || DEFAULT_SHOP_ID) === targetShop
+    )
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+export function cascadeRemovePhotosForClient(records, clientId) {
+  if (!Array.isArray(records) || !clientId) return [];
+  return records.filter((rec) => rec && rec.clientId !== clientId);
+}
+
+export function cascadeRemovePhotosForShop(records, clientId, shopId = DEFAULT_SHOP_ID) {
+  if (!Array.isArray(records) || !clientId) return [];
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  return records.filter(
+    (rec) =>
+      rec &&
+      !(rec.clientId === clientId && (rec.shopId || DEFAULT_SHOP_ID) === targetShop)
+  );
+}
+
 // --- IndexedDB-Layer ---
 
 let db = null;
 let state = null;
 let writeQueue = Promise.resolve();
+let photoWriteQueue = Promise.resolve();
 const listeners = new Set();
+const photoCountMap = new Map();
 let storageInfo = {
   supported: false,
   persisted: false,
@@ -571,24 +631,209 @@ function idbPut(storeName, key, value) {
   });
 }
 
-export function deleteScanPhotosForClient(clientId) {
-  if (!db || !clientId) return Promise.resolve();
+function idbDelete(storeName, key) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
-    const store = tx.objectStore(STORE_SCAN_PHOTOS);
-    const index = store.index('by_clientId');
-    const req = index.openKeyCursor(IDBKeyRange.only(clientId));
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (cursor) {
-        store.delete(cursor.primaryKey);
-        cursor.continue();
-      }
-    };
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    const req = store.delete(key);
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+function idbGetAllPhotosByClient(clientId) {
+  if (!db || !clientId) return Promise.resolve([]);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_SCAN_PHOTOS, 'readonly');
+    const store = tx.objectStore(STORE_SCAN_PHOTOS);
+    const index = store.index('by_clientId');
+    const req = index.getAll(IDBKeyRange.only(clientId));
+    req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function photoCountKey(clientId, shopId) {
+  return `${clientId}::${shopId || DEFAULT_SHOP_ID}`;
+}
+
+export function refreshPhotoCounts() {
+  if (!db) return Promise.resolve(photoCountMap);
+  return new Promise((resolve, reject) => {
+    const nextMap = new Map();
+    const tx = db.transaction(STORE_SCAN_PHOTOS, 'readonly');
+    const store = tx.objectStore(STORE_SCAN_PHOTOS);
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor) {
+        const val = cursor.value;
+        if (val && val.clientId) {
+          const key = photoCountKey(val.clientId, val.shopId || DEFAULT_SHOP_ID);
+          nextMap.set(key, (nextMap.get(key) || 0) + 1);
+        }
+        cursor.continue();
+      }
+    };
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => {
+      photoCountMap.clear();
+      for (const [k, v] of nextMap.entries()) {
+        photoCountMap.set(k, v);
+      }
+      resolve(photoCountMap);
+    };
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export function getPhotoCountForShop(
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  if (!clientId) return 0;
+  return photoCountMap.get(photoCountKey(clientId, shopId)) || 0;
+}
+
+export function saveScanPhoto({
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id,
+  blob,
+  width,
+  height,
+  strokes = [],
+}) {
+  if (!db || !clientId || !blob) {
+    return Promise.reject(new Error('Ungültige Foto-Daten.'));
+  }
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  const record = {
+    id: createId('photo'),
+    clientId,
+    shopId: targetShop,
+    blob,
+    width: Math.max(1, Math.round(Number(width) || 1)),
+    height: Math.max(1, Math.round(Number(height) || 1)),
+    strokes: normalizePhotoStrokes(strokes),
+    createdAt: Date.now(),
+  };
+
+  const op = photoWriteQueue.then(async () => {
+    await idbPut(STORE_SCAN_PHOTOS, undefined, record);
+    const key = photoCountKey(clientId, targetShop);
+    photoCountMap.set(key, (photoCountMap.get(key) || 0) + 1);
+    notify();
+    return record;
+  });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim Speichern des Zettel-Fotos:', err);
+  });
+  return op;
+}
+
+export async function getScanPhotosForShop(
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  await photoWriteQueue;
+  if (!db || !clientId) return [];
+  const allClientPhotos = await idbGetAllPhotosByClient(clientId);
+  return filterPhotosForShop(allClientPhotos, clientId, shopId || DEFAULT_SHOP_ID);
+}
+
+export function updateScanPhotoStrokes(photoId, strokes) {
+  if (!db || !photoId) return Promise.resolve(null);
+  const cleanStrokes = normalizePhotoStrokes(strokes);
+  const op = photoWriteQueue.then(async () => {
+    const existing = await idbGet(STORE_SCAN_PHOTOS, photoId);
+    if (!existing) return null;
+    existing.strokes = cleanStrokes;
+    await idbPut(STORE_SCAN_PHOTOS, undefined, existing);
+    return existing;
+  });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim Speichern der Markierungen:', err);
+  });
+  return op;
+}
+
+export function deleteScanPhoto(photoId) {
+  if (!db || !photoId) return Promise.resolve(false);
+  const op = photoWriteQueue.then(async () => {
+    await idbDelete(STORE_SCAN_PHOTOS, photoId);
+    await refreshPhotoCounts();
+    notify();
+    return true;
+  });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim Löschen des Zettel-Fotos:', err);
+  });
+  return op;
+}
+
+export function deleteScanPhotosForShop(clientId, shopId) {
+  if (!db || !clientId) return Promise.resolve();
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  const op = photoWriteQueue.then(
+    () =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
+        const store = tx.objectStore(STORE_SCAN_PHOTOS);
+        const index = store.index('by_clientId');
+        const req = index.openCursor(IDBKeyRange.only(clientId));
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const val = cursor.value;
+            if ((val?.shopId || DEFAULT_SHOP_ID) === targetShop) {
+              cursor.delete();
+            }
+            cursor.continue();
+          }
+        };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      })
+  ).then(async () => {
+    await refreshPhotoCounts();
+    notify();
+  });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim Bereinigen der Geschäfts-Fotos:', err);
+  });
+  return op;
+}
+
+export function deleteScanPhotosForClient(clientId) {
+  if (!db || !clientId) return Promise.resolve();
+  const op = photoWriteQueue.then(
+    () =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
+        const store = tx.objectStore(STORE_SCAN_PHOTOS);
+        const index = store.index('by_clientId');
+        const req = index.openKeyCursor(IDBKeyRange.only(clientId));
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            store.delete(cursor.primaryKey);
+            cursor.continue();
+          }
+        };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      })
+  ).then(async () => {
+    await refreshPhotoCounts();
+    notify();
+  });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim Bereinigen der Klienten-Fotos:', err);
+  });
+  return op;
 }
 
 function persistRoot() {
@@ -677,6 +922,7 @@ export async function init() {
       console.warn('navigator.storage.persist() fehlgeschlagen:', err);
     }
   }
+  await refreshPhotoCounts();
   await refreshStorageInfo();
   notify();
   return state;
@@ -854,6 +1100,9 @@ export function deleteShop(shopId, clientId = state?.activeClientId) {
   if (client.activeShopId === shopId) {
     client.activeShopId = client.shops[0].id;
   }
+  deleteScanPhotosForShop(client.id, shopId).catch((err) => {
+    console.warn('Scan-Fotos konnten beim Geschäfts-Löschen nicht entfernt werden:', err);
+  });
   commit();
   return true;
 }
@@ -1376,11 +1625,9 @@ export function clearShoppingList(
   state.shoppingLists[clientId] = list.filter(
     (entry) => (entry.shopId || DEFAULT_SHOP_ID) !== targetShop
   );
-  if (state.shoppingLists[clientId].length === 0) {
-    deleteScanPhotosForClient(clientId).catch((err) => {
-      console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
-    });
-  }
+  deleteScanPhotosForShop(clientId, targetShop).catch((err) => {
+    console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
+  });
   commit();
   return { previousList, clientId };
 }

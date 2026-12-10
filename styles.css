@@ -995,6 +995,7 @@ select:focus-visible {
 }
 
 .camera-btn {
+  position: relative;
   width: 46px;
   height: 46px;
   flex-shrink: 0;
@@ -1007,8 +1008,32 @@ select:focus-visible {
   justify-content: center;
 }
 
+.camera-btn.has-photos {
+  border-color: rgba(52, 211, 153, 0.55);
+  background-color: var(--accent-primary-tint);
+}
+
 .camera-btn:active {
   background-color: var(--bg-hover);
+}
+
+.camera-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-primary);
+  color: #0b1410;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--bg-surface);
 }
 
 /* --- Bottom Tabs --- */
@@ -1496,6 +1521,266 @@ select:focus-visible {
 .suggestion-chip.is-existing {
   color: var(--text-muted);
   border-style: dashed;
+}
+
+/* --- Foto-Zettel-Chip in der Einkaufsliste --- */
+
+.photo-banner-chip {
+  width: 100%;
+  min-height: 46px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-primary-tint);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  color: var(--accent-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.photo-banner-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.photo-banner-action {
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* --- Vollbild-Zettel-Viewer (js/photoViewer.js) --- */
+
+.pv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background-color: #0b0d0e;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pv-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 54px;
+  padding: calc(8px + env(safe-area-inset-top)) 10px 8px 14px;
+  background-color: rgba(17, 19, 21, 0.94);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 2;
+}
+
+.pv-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pv-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-zoom-pill {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--accent-primary);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-page-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  padding: 2px 4px;
+}
+
+.pv-page-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.pv-icon-btn:disabled {
+  color: var(--text-muted);
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pv-icon-btn:not(:disabled):active {
+  background-color: var(--bg-elevated);
+}
+
+.pv-stage {
+  position: relative;
+  flex: 1 1 auto;
+  overflow: hidden;
+  touch-action: none;
+  background-color: #0b0d0e;
+  cursor: grab;
+}
+
+.pv-stage.is-draw-mode {
+  cursor: crosshair;
+}
+
+.pv-canvas-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.pv-canvas-layer.is-animating {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pv-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.pv-draw-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pv-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background-color: rgba(17, 19, 21, 0.96);
+  border-top: 1px solid var(--border-subtle);
+  z-index: 2;
+}
+
+.pv-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.pv-mode-btn {
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.pv-mode-btn.is-active {
+  background-color: var(--accent-primary-tint);
+  color: var(--accent-primary);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.45);
+}
+
+.pv-action-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.pv-action-btn {
+  min-height: 46px;
+  padding: 6px 4px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pv-action-btn:disabled {
+  color: var(--text-muted);
+  opacity: 0.42;
+  cursor: default;
+}
+
+.pv-action-btn:not(:disabled):active {
+  background-color: var(--bg-elevated);
+}
+
+.pv-action-accent {
+  color: var(--accent-primary);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.pv-action-danger {
+  color: var(--accent-danger);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.pv-action-btn.is-armed {
+  background-color: var(--accent-danger-tint);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: var(--accent-danger);
 }
 
 /* --- Menu Sheet Info Card --- */
