@@ -18,6 +18,7 @@ const viewState = {
 let ui = null;
 let photoViewer = null;
 let photoFileInput = null;
+let backupFileInput = null;
 
 function renderApp() {
   const state = store.getState();
@@ -426,6 +427,58 @@ const actions = {
     ui.openMenuSheet(store.getState(), info);
   },
 
+  onExportBackup() {
+    try {
+      const { filename, json } = store.exportBackupJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      ui.showSnackbar(`Backup „${filename}“ gespeichert`, { durationMs: 2800 });
+    } catch (err) {
+      console.error('Backup-Export fehlgeschlagen:', err);
+      ui.showSnackbar('Backup konnte nicht erstellt werden.', { durationMs: 3200 });
+    }
+  },
+
+  onTriggerBackupImport() {
+    if (!backupFileInput) return;
+    backupFileInput.value = '';
+    backupFileInput.click();
+  },
+
+  async onConfirmBackupImport(validatedState) {
+    photoViewer?.close();
+    try {
+      await store.applyImportedState(validatedState);
+      viewState.searchQuery = '';
+      viewState.suggestionsOpen = false;
+      renderApp();
+      ui.showSnackbar('Backup erfolgreich importiert', { durationMs: 2800 });
+    } catch (err) {
+      console.error('Backup-Import fehlgeschlagen:', err);
+      ui.showSnackbar('Backup konnte nicht gespeichert werden.', { durationMs: 3600 });
+    }
+  },
+
+  onRunBulkImport(rawText, target) {
+    const { importedCount, skippedCount } = store.importBulkEntries(rawText, target);
+    if (importedCount === 0) {
+      ui.showSnackbar('Keine neuen Artikel zum Importieren gefunden.', {
+        durationMs: 2600,
+      });
+      return;
+    }
+    const label = importedCount === 1 ? '1 Artikel importiert' : `${importedCount} Artikel importiert`;
+    const suffix = skippedCount > 0 ? ` (${skippedCount} übersprungen)` : '';
+    ui.showSnackbar(`${label}${suffix}`, { durationMs: 3000 });
+  },
+
   // Erweiterbarer Kamera-/Foto-Einstieg (M4 dockt hier optional „Mit KI auslesen“ an)
   onCameraClick() {
     const count = store.getPhotoCountForShop();
@@ -491,9 +544,77 @@ async function handlePhotoFileSelected(file) {
   }
 }
 
+async function handleBackupFileSelected(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const result = store.parseAndValidateBackup(text);
+    if (!result.ok) {
+      ui.showSnackbar(result.error || 'Ungültiges Backup.', { durationMs: 4200 });
+      return;
+    }
+    ui.openBackupImportConfirmSheet(result);
+  } catch (err) {
+    console.error('Backup-Datei konnte nicht gelesen werden:', err);
+    ui.showSnackbar('Backup-Datei konnte nicht gelesen werden.', { durationMs: 3600 });
+  }
+}
+
+function registerServiceWorker() {
+  if (
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    (window.location.protocol !== 'https:' && window.location.protocol !== 'http:')
+  ) {
+    return;
+  }
+
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
+
+  function promptUpdate(waitingWorker) {
+    if (!waitingWorker) return;
+    ui.showUpdateBanner(() => {
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    });
+  }
+
+  navigator.serviceWorker
+    .register('./sw.js', { scope: './' })
+    .then((registration) => {
+      if (registration.waiting) {
+        promptUpdate(registration.waiting);
+      }
+
+      registration.addEventListener('updatefound', () => {
+        const newWorker = registration.installing;
+        if (!newWorker) return;
+        newWorker.addEventListener('statechange', () => {
+          if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            promptUpdate(newWorker);
+          }
+        });
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && navigator.onLine) {
+          registration.update().catch(() => {});
+        }
+      });
+    })
+    .catch((err) => {
+      console.warn('Service-Worker-Registrierung fehlgeschlagen:', err);
+    });
+}
+
 async function bootstrap() {
   ui = createUI(actions);
   photoFileInput = document.getElementById('photo-file-input');
+  backupFileInput = document.getElementById('backup-file-input');
   photoViewer = createPhotoViewer({
     rootEl: document.getElementById('photo-viewer-root'),
     onUpdateMarkers(photoId, markers) {
@@ -530,6 +651,16 @@ async function bootstrap() {
     });
   }
 
+  if (backupFileInput) {
+    backupFileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      backupFileInput.value = '';
+      if (file) {
+        handleBackupFileSelected(file);
+      }
+    });
+  }
+
   store.subscribe(() => renderApp());
   try {
     await store.init();
@@ -539,6 +670,8 @@ async function bootstrap() {
       durationMs: 6000,
     });
   }
+
+  registerServiceWorker();
 }
 
 bootstrap();

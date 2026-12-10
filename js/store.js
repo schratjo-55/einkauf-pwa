@@ -1655,3 +1655,402 @@ export function updateSettings(partial) {
   state.settings = { ...state.settings, ...partial };
   commit();
 }
+
+// --- JSON-Backup (Export & Import, ohne binäre scanPhotos & ohne secrets) ---
+
+export function formatBackupFilename(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `einkaufsapp-backup-${y}-${m}-${d}.json`;
+}
+
+export function buildBackupPayload(appState = state) {
+  if (!appState) {
+    throw new Error('Kein Anwendungszustand zum Exportieren vorhanden.');
+  }
+  const cleanRoot = cloneDeep(appState);
+  // Sicherstellen, dass niemals binäre Fotos oder API-Keys ins Backup geraten
+  delete cleanRoot.scanPhotos;
+  delete cleanRoot.secrets;
+  delete cleanRoot.geminiApiKey;
+
+  return {
+    app: 'EinkaufsApp',
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    data: cleanRoot,
+  };
+}
+
+export function exportBackupJson() {
+  const payload = buildBackupPayload(state);
+  return {
+    filename: formatBackupFilename(new Date()),
+    json: JSON.stringify(payload, null, 2),
+    payload,
+  };
+}
+
+export function parseAndValidateBackup(jsonText) {
+  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+    return { ok: false, error: 'Die Datei ist leer.' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: 'Ungültige JSON-Datei (Syntaxfehler).' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Ungültiges Backup-Format.' };
+  }
+
+  if (parsed.app !== 'EinkaufsApp') {
+    return { ok: false, error: 'Diese Datei ist kein EinkaufsApp-Backup.' };
+  }
+
+  const version = Number(parsed.schemaVersion);
+  if (!Number.isInteger(version) || version < 1 || version > CURRENT_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: `Nicht unterstützte Backup-Version (${String(parsed.schemaVersion)}).`,
+    };
+  }
+
+  const rawData = parsed.data;
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+    return { ok: false, error: 'Backup enthält keine gültigen Nutzdaten.' };
+  }
+
+  if (!Array.isArray(rawData.clients) || rawData.clients.length === 0) {
+    return { ok: false, error: 'Backup enthält keine gültigen Klienten.' };
+  }
+
+  for (const client of rawData.clients) {
+    if (
+      !client ||
+      typeof client !== 'object' ||
+      typeof client.id !== 'string' ||
+      !client.id.trim() ||
+      typeof client.name !== 'string' ||
+      !client.name.trim()
+    ) {
+      return { ok: false, error: 'Mindestens ein Klient im Backup ist ungültig.' };
+    }
+  }
+
+  if (rawData.baseCatalog !== undefined && !Array.isArray(rawData.baseCatalog)) {
+    return { ok: false, error: 'Grundkatalog im Backup ist beschädigt.' };
+  }
+  if (rawData.clientCatalog !== undefined && !Array.isArray(rawData.clientCatalog)) {
+    return { ok: false, error: 'Klienten-Katalog im Backup ist beschädigt.' };
+  }
+  if (
+    rawData.shoppingLists !== undefined &&
+    (!rawData.shoppingLists ||
+      typeof rawData.shoppingLists !== 'object' ||
+      Array.isArray(rawData.shoppingLists))
+  ) {
+    return { ok: false, error: 'Einkaufslisten im Backup sind beschädigt.' };
+  }
+
+  const { state: migratedState } = migrateState({
+    ...rawData,
+    schemaVersion: version,
+  });
+
+  const shopCount = migratedState.clients.reduce(
+    (sum, c) => sum + (Array.isArray(c.shops) ? c.shops.length : 0),
+    0
+  );
+  const openItemsCount = Object.values(migratedState.shoppingLists).reduce(
+    (sum, list) => sum + list.filter((i) => i.status === 'open').length,
+    0
+  );
+  const totalItemsCount = Object.values(migratedState.shoppingLists).reduce(
+    (sum, list) => sum + list.length,
+    0
+  );
+
+  return {
+    ok: true,
+    state: migratedState,
+    summary: {
+      schemaVersion: version,
+      exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : null,
+      clientCount: migratedState.clients.length,
+      shopCount,
+      baseCatalogCount: migratedState.baseCatalog.length,
+      clientCatalogCount: migratedState.clientCatalog.length,
+      totalCatalogCount:
+        migratedState.baseCatalog.length + migratedState.clientCatalog.length,
+      openItemsCount,
+      totalItemsCount,
+    },
+  };
+}
+
+function cleanupOrphanedPhotos(validClientIds) {
+  if (!db) return Promise.resolve();
+  const validSet = new Set(validClientIds);
+  const op = photoWriteQueue
+    .then(
+      () =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
+          const store = tx.objectStore(STORE_SCAN_PHOTOS);
+          const req = store.openCursor();
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              const val = cursor.value;
+              if (!val || !validSet.has(val.clientId)) {
+                cursor.delete();
+              }
+              cursor.continue();
+            }
+          };
+          req.onerror = () => reject(req.error);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        })
+    )
+    .then(() => refreshPhotoCounts());
+  photoWriteQueue = op.catch((err) => {
+    console.warn('Verwaiste Scan-Fotos konnten nicht bereinigt werden:', err);
+  });
+  return op;
+}
+
+export async function applyImportedState(validatedState) {
+  const { state: normalized } = migrateState(validatedState);
+  state = cloneDeep(normalized);
+  await persistRoot();
+  await cleanupOrphanedPhotos(state.clients.map((c) => c.id));
+  notify();
+  return state;
+}
+
+// --- Bulk-Text-Import (Parser, Analyse & atomarer Import) ---
+
+const LEADING_QTY_UNIT_RE =
+  /^(\d+(?:[.,]\d+)?)\s*(?:(x|×)|(stk\.?|stück|dag|g|kg|pkg\.?|l)\b)\s+(.+)$/i;
+const LEADING_BARE_QTY_RE = /^(\d+)\s+(.+)$/;
+const TRAILING_NOTE_RE = /^(.+?)\s*\(([^()]+)\)\s*$/;
+
+export function parseBulkTextLines(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return [];
+  const lines = rawText.split(/\r?\n/);
+  const parsed = [];
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line) continue;
+
+    // Führende Aufzählungszeichen, Checkboxen & Nummerierungen entfernen
+    line = line
+      .replace(/^(?:\[\s*[xX✓✔]?\s*\]\s*|[-–—*•●▪◦‣]+\s*|\d+[.)]\s+)+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!line) continue;
+
+    // Optionale Notiz in Klammern am Zeilenende extrahieren: "Milch (laktosefrei)"
+    let note = '';
+    const noteMatch = line.match(TRAILING_NOTE_RE);
+    if (noteMatch) {
+      line = noteMatch[1].trim();
+      note = noteMatch[2].trim();
+    }
+    if (!line) continue;
+
+    // Optionale führende Menge + Einheit erkennen (z. B. "250 g Faschiertes", "2x Milch", "3 Semmeln")
+    let qty = 1;
+    let unit = '';
+    let name = line;
+
+    const qtyUnitMatch = line.match(LEADING_QTY_UNIT_RE);
+    if (qtyUnitMatch) {
+      const parsedNum = parseDecimalQty(qtyUnitMatch[1]);
+      const rawUnit = qtyUnitMatch[3] || '';
+      const rest = qtyUnitMatch[4].trim();
+      if (parsedNum !== null && rest) {
+        qty = parsedNum;
+        unit = normalizeUnit(rawUnit);
+        name = rest;
+      }
+    } else {
+      const bareQtyMatch = line.match(LEADING_BARE_QTY_RE);
+      if (bareQtyMatch) {
+        const parsedNum = parseDecimalQty(bareQtyMatch[1]);
+        const rest = bareQtyMatch[2].trim();
+        if (parsedNum !== null && rest && !/^(%|\.)/.test(rest)) {
+          qty = parsedNum;
+          name = rest;
+        }
+      }
+    }
+
+    name = name.replace(/\s+/g, ' ').trim();
+    if (!name) continue;
+
+    parsed.push({ name, qty, unit, note });
+  }
+
+  return parsed;
+}
+
+function sameNameDeAT(a, b) {
+  return compareDeAT(normalizeItemName(a), normalizeItemName(b)) === 0;
+}
+
+export function analyzeBulkImport(
+  rawText,
+  appState = state,
+  target = 'list',
+  clientId = appState?.activeClientId,
+  shopId
+) {
+  const entries = parseBulkTextLines(rawText);
+  if (!appState || entries.length === 0) {
+    return { toImport: [], duplicates: [], newCount: 0, existingCount: 0 };
+  }
+
+  const client =
+    appState.clients.find((c) => c.id === clientId) || appState.clients[0];
+  const resolvedClientId = client?.id;
+  const resolvedShopId =
+    shopId || client?.activeShopId || client?.shops?.[0]?.id || DEFAULT_SHOP_ID;
+
+  const mergedCatalog = resolvedClientId
+    ? mergeCatalogForClient(appState, resolvedClientId)
+    : [];
+
+  let existingNames = [];
+  if (target === 'base') {
+    existingNames = (appState.baseCatalog || []).map((b) => b.name);
+  } else if (target === 'client') {
+    existingNames = mergedCatalog.map((m) => m.name);
+  } else {
+    const clientList = appState.shoppingLists?.[resolvedClientId] || [];
+    existingNames = clientList
+      .filter(
+        (i) =>
+          (i.shopId || DEFAULT_SHOP_ID) === resolvedShopId && i.status === 'open'
+      )
+      .map((i) => i.name);
+  }
+
+  const toImport = [];
+  const duplicates = [];
+
+  for (const entry of entries) {
+    const existsInTarget = existingNames.some((n) => sameNameDeAT(n, entry.name));
+    const existsInBatch = toImport.some((t) => sameNameDeAT(t.name, entry.name));
+
+    if (existsInTarget || existsInBatch) {
+      duplicates.push({
+        name: entry.name,
+        reason: existsInTarget ? 'existing' : 'duplicate_in_text',
+      });
+      continue;
+    }
+
+    const catalogMatch = mergedCatalog.find((m) => sameNameDeAT(m.name, entry.name));
+    const category =
+      catalogMatch?.category ||
+      categorizeItem(entry.name, appState.learnedCategories || {});
+
+    toImport.push({
+      name: catalogMatch ? catalogMatch.name : entry.name,
+      qty: entry.qty,
+      unit: entry.unit || (target === 'list' && catalogMatch ? catalogMatch.unit : ''),
+      note: entry.note || (target === 'list' && catalogMatch ? catalogMatch.note : ''),
+      category,
+      catalogRef:
+        target === 'list' && catalogMatch
+          ? { baseId: catalogMatch.baseId, clientItemId: catalogMatch.clientItemId }
+          : null,
+    });
+  }
+
+  return {
+    toImport,
+    duplicates,
+    newCount: toImport.length,
+    existingCount: duplicates.length,
+  };
+}
+
+export function importBulkEntries(
+  rawText,
+  target = 'list',
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  if (!state || !clientId) return { importedCount: 0, skippedCount: 0 };
+
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  const analysis = analyzeBulkImport(rawText, state, target, clientId, targetShop);
+  if (analysis.toImport.length === 0) {
+    return { importedCount: 0, skippedCount: analysis.existingCount };
+  }
+
+  const now = Date.now();
+
+  if (target === 'base') {
+    for (const item of analysis.toImport) {
+      state.baseCatalog.push({
+        id: createId('base'),
+        name: item.name,
+        category: item.category,
+        defaultQty: sanitizeQty(item.qty, item.unit),
+        unit: normalizeUnit(item.unit),
+        note: item.note,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  } else if (target === 'client') {
+    for (const item of analysis.toImport) {
+      state.clientCatalog.push({
+        id: createId('cli'),
+        clientId,
+        baseRefId: null,
+        name: item.name,
+        category: item.category,
+        defaultQty: sanitizeQty(item.qty, item.unit),
+        unit: normalizeUnit(item.unit),
+        note: item.note,
+        hidden: false,
+        updatedAt: now,
+      });
+    }
+  } else {
+    const list = getListForClient(clientId);
+    for (const item of analysis.toImport) {
+      applyAddListItem(
+        list,
+        {
+          shopId: targetShop,
+          name: item.name,
+          qty: item.qty,
+          unit: item.unit,
+          note: item.note,
+          category: item.category,
+          catalogRef: item.catalogRef,
+        },
+        state.learnedCategories
+      );
+    }
+  }
+
+  commit();
+  return {
+    importedCount: analysis.toImport.length,
+    skippedCount: analysis.existingCount,
+  };
+}

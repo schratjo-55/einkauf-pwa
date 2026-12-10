@@ -267,6 +267,49 @@ select:focus-visible {
   color: var(--text-primary);
 }
 
+/* --- Service-Worker Update-Banner --- */
+
+.update-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background-color: #162620;
+  border-bottom: 1px solid rgba(52, 211, 153, 0.35);
+  font-size: 13px;
+  color: var(--text-primary);
+  z-index: 8;
+}
+
+.update-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.update-banner-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-primary);
+  color: #0b1410;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.update-banner-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
 /* --- Main Scroll Area --- */
 
 .app-main {
@@ -1216,7 +1259,8 @@ select:focus-visible {
 }
 
 .form-input,
-.form-select {
+.form-select,
+.form-textarea {
   width: 100%;
   min-height: 46px;
   padding: 10px 12px;
@@ -1227,10 +1271,84 @@ select:focus-visible {
   color: var(--text-primary);
 }
 
+.form-textarea {
+  min-height: 150px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
 .form-input:focus,
-.form-select:focus {
+.form-select:focus,
+.form-textarea:focus {
   border-color: var(--accent-primary);
   outline: none;
+}
+
+/* --- Bulk-Import & Backup-Vorschau --- */
+
+.bulk-stats {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.bulk-stats.has-new {
+  border-color: rgba(52, 211, 153, 0.4);
+  color: var(--accent-primary);
+}
+
+.bulk-preview-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.bulk-preview-chip {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backup-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.backup-stat-card {
+  padding: 10px 8px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.backup-stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--accent-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.backup-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .form-row-inline {

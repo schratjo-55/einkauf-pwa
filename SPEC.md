@@ -27,9 +27,9 @@ Die **EinkaufsApp** ist eine rein lokale, offline-fähige Android-PWA zum Erstel
 ├── manifest.webmanifest       # PWA-Manifest (relative Pfade, Standalone, Icons)
 ├── sw.js                      # Service Worker (App-Shell-Caching, Offline-Fähigkeit)
 ├── icons/                     # Statische PWA-Icons (Android Installierbarkeit)
-│   ├── icon.svg               # Vektor-Quelle / Favicon
-│   ├── icon-192.png           # 192x192 PNG (any & maskable)
-│   └── icon-512.png           # 512x512 PNG (any & maskable)
+│   ├── icon-192.png           # 192x192 PNG (any & apple-touch-icon)
+│   ├── icon-512.png           # 512x512 PNG (any)
+│   └── maskable-512.png       # 512x512 PNG (maskable, Safe-Zone)
 └── js/
     ├── categories.js          # 10 Laufweg-Kategorien, AT-Wörterbuch, Matching, Collator
     ├── store.js               # IndexedDB (appState + scanPhotos), State-Logik, Import/Export
@@ -257,29 +257,26 @@ Für den aktiven Klienten wird dynamisch ein gemergter Katalog berechnet:
   ```json
   {
     "app": "EinkaufsApp",
-    "schemaVersion": 1,
-    "exportedAt": "2026-12-08T16:00:00.000Z",
-    "data": { "...": "Inhalt von appState['root']" }
+    "schemaVersion": 2,
+    "exportedAt": "2026-12-10T18:00:00.000Z",
+    "data": { "...": "Inhalt von appState['root'] (Klienten, Geschäfte, Katalog, Listen, gelernte Kategorien, Einstellungen)" }
   }
   ```
-  - **Sicherheit:** `secrets` (`geminiApiKey`) und temporäre `scanPhotos` werden **nicht** exportiert (Hinweis im Export-Dialog).
-- **Import:** Liest eine `.json`-Datei, validiert Struktur, Pflichtfelder, `schemaVersion` und gültige `CategoryId`s (mit Migrationsfunktion für künftige Versionen).
-  - Zeigt vor dem Überschreiben einen Bestätigungsdialog mit Zusammenfassung (Anzahl Klienten, Basisartikel, offene Listenposten).
+  - **Sicherheit & Größe:** `secrets` (`geminiApiKey`) und binäre `scanPhotos`-Blobs werden bewusst **nicht** exportiert (Hinweis im Menü, dass Fotos lokal am Gerät bleiben).
+- **Import:** Liest eine `.json`-Datei, validiert Struktur (`app === "EinkaufsApp"`, unterstützte `schemaVersion`, Pflichtfelder), migriert abwärtskompatibel (v1/v2) über `migrateState` und zeigt vor dem Überschreiben eine Vorschau/Bestätigung (Anzahl Klienten, Katalogartikel, offene Posten).
   - Der lokal gespeicherte `geminiApiKey` in `appState["secrets"]` bleibt unverändert erhalten; verwaiste `scanPhotos` nicht mehr vorhandener Klienten werden bereinigt.
 
 ### Bulk-Text-Import (ein Artikel pro Zeile)
-- Erreichbar über das Einstellungsmenü (sowie optional über das Listen-Menü „Text importieren“).
-- Textarea zum Einfügen beliebiger Listen (z. B. aus WhatsApp/Notizen), ein Artikel pro Zeile.
-- Zielauswahl:
-  - **Aktuelle Einkaufsliste** (Standard, für aktiven Klienten),
+- Erreichbar über das `⋮`-Menü.
+- Mehrzeiliges Textfeld zum Einfügen beliebiger Listen (z. B. aus WhatsApp/Notizen), ein Artikel pro Zeile.
+- **Zielauswahl:**
   - **Grundkatalog** (für alle Klienten),
-  - **Klienten-Katalog** (rein klientenspezifisch für aktiven Klienten).
-- **Zeilen-Parser (offline):**
-  - Entfernt Leerzeilen und führende Listenpräfixe (`- `, `* `, `• `, `1. `, `[ ] `, `[x] `).
-  - Erkennt optionale Notiz in Klammern am Zeilenende: `Milch (laktosefrei)` → `name: "Milch"`, `note: "laktosefrei"`.
-  - Erkennt einfache ganzzahlige Mengen am Anfang oder Ende: `2x Milch`, `3 Semmeln`, `2 Stk. Äpfel`, `Eier x2` → `qty: 2/3` (Mengen mit Einheiten wie `500g Faschiertes` bleiben erhalten bzw. wandern als `note: "500g"` mit `qty: 1`).
-  - Gleicht erkannte Namen gegen den gemergten Katalog des Klienten ab (übernimmt Katalog-Kategorie und ggf. Klienten-Notiz) und nutzt sonst `categorizeItem()`.
-  - Bei Import in die Einkaufsliste: offene Duplikate (gleicher normalisierter Name & gleiche Notiz) erhöhen `qty`, statt doppelte Zeilen anzulegen.
+  - **Klienten-Katalog** (aktiver Klient),
+  - **Aktive Einkaufsliste** (aktiver Klient + aktives Geschäft).
+- **Zeilen-Parser, Kategorisierung & Live-Vorschau (offline):**
+  - Bereinigt Leerzeilen, führende Aufzählungszeichen (`- `, `• `, `* `, `1. `, `[ ] `, `[x] `) und überflüssige Leerzeichen.
+  - Extrahiert optional einfache Mengen/Einheiten (`2x Milch`, `250 g Faschiertes`, `15 dag Extrawurst`, `0,5 kg Erdäpfel`) sowie Klammer-Notizen (`Milch (laktosefrei)`).
+  - Automatische Kategorisierung über `categories.js` (inkl. `learnedCategories`), case-insensitive `de-AT`-Duplikat-Erkennung und Live-Zähler vor dem Import („X neue Artikel werden importiert, Y bereits vorhanden“).
 
 ---
 
@@ -425,13 +422,14 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
 ## 10. PWA & Offline-Strategie (`manifest.webmanifest` & `sw.js`)
 
 - **`manifest.webmanifest`:**
-  - `start_url: "./"`, `scope: "./"`, `display: "standalone"`, `orientation: "portrait"`
-  - `background_color: "#111315"`, `theme_color: "#111315"`
-  - PNG-Icons (`icons/icon-192.png`, `icons/icon-512.png`, `purpose: "any maskable"`) für volle Android-Chrome-Installierbarkeit.
+  - Strikte relative Pfade (`start_url: "./"`, `scope: "./"`, `./icons/...`) für GitHub-Pages-Unterpfad (`/einkauf-pwa/`).
+  - `lang: "de-AT"`, `display: "standalone"`, `orientation: "portrait"`, `background_color: "#111315"`, `theme_color: "#111315"`.
+  - PNG-Icons (`./icons/icon-192.png` `any`, `./icons/icon-512.png` `any`, `./icons/maskable-512.png` `maskable`) sowie `apple-touch-icon` in `index.html`.
 - **`sw.js`:**
-  - Versionierter Cache `einkaufsapp-shell-v1`.
-  - `install`: Precached alle App-Shell-Dateien relativ (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, `./js/categories.js`, `./js/store.js`, `./js/scanner.js`, `./js/ui.js`, `./js/app.js`, Icons).
+  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v1`).
+  - `install`: Precached alle vorhandenen App-Shell-Dateien relativ (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, alle `./js/*.js`, `./icons/*.png`). Kein automatisches `skipWaiting()`, damit laufende Sitzungen nicht mitten im Einkauf unterbrochen werden.
   - `activate`: Löscht veraltete Caches und übernimmt Kontrolle (`clients.claim()`).
+  - **Update-Handling:** Erkennt `registration.waiting` / `updatefound` und zeigt in der App ein unaufdringliches Banner („Neue Version verfügbar – Aktualisieren“), das per Tap `SKIP_WAITING` an den wartenden Service Worker sendet und nach `controllerchange` sauber neu lädt.
   - `fetch`:
     - Externe Domains (insbesondere `generativelanguage.googleapis.com`) und Nicht-GET-Requests werden **niemals** gecacht (direkter Netzwerkzugriff).
     - Same-Origin App-Shell-Requests: **Stale-While-Revalidate** — liefert sofort aus dem Cache und aktualisiert den Eintrag im Hintergrund aus dem Netzwerk; der Offline-Fallback auf den Cache (bzw. `./index.html` bei Navigationen) bleibt vollständig erhalten.
@@ -441,7 +439,7 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
 ## 11. Modul-Schnittstellen (Kurzübersicht)
 
 - **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `AT_COLLATOR`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `compareDeAT(a, b)`.
-- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, `migrateState(loaded)`, Einheiten-Helfer (`UNITS`, `formatQty`, `stepQty`, `canDecreaseQty`, `parseDecimalQty`), Client- & Shop-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`, `getActiveShop`, `setActiveShop`, `addShop`, `renameShop`, `deleteShop`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `addBaseItem`, `updateBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteBaseItem`, `deleteClientItem`), Listen-Operationen (`getListForShop`, `addListItem`, `toggleCatalogItemInShop`, `updateListItem`, `setItemQty`, `setItemQtyAndUnit`, `stepListItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `updateSettings(partial)`, Foto-Operationen (`saveScanPhoto`, `getScanPhotosForShop`, `getPhotoCountForShop`, `updateScanPhotoMarkers`, `deleteScanPhoto`, `deleteScanPhotosForShop`, `deleteScanPhotosForClient`, `normalizePhotoMarkers`, `normalizePhotoRecord`).
+- **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, `migrateState(loaded)`, Einheiten-Helfer (`UNITS`, `formatQty`, `stepQty`, `canDecreaseQty`, `parseDecimalQty`), Client- & Shop-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`, `getActiveShop`, `setActiveShop`, `addShop`, `renameShop`, `deleteShop`), Katalog-Operationen (`getMergedCatalog`, `searchCatalog`, `addBaseItem`, `updateBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `deleteBaseItem`, `deleteClientItem`), Listen-Operationen (`getListForShop`, `addListItem`, `toggleCatalogItemInShop`, `updateListItem`, `setItemQty`, `setItemQtyAndUnit`, `stepListItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `updateSettings(partial)`, Backup & Bulk-Import (`formatBackupFilename`, `buildBackupPayload`, `exportBackupJson`, `parseAndValidateBackup`, `applyImportedState`, `parseBulkTextLines`, `analyzeBulkImport`, `importBulkEntries`), Foto-Operationen (`saveScanPhoto`, `getScanPhotosForShop`, `getPhotoCountForShop`, `updateScanPhotoMarkers`, `deleteScanPhoto`, `deleteScanPhotosForShop`, `deleteScanPhotosForClient`, `normalizePhotoMarkers`, `normalizePhotoRecord`).
 - **`js/photoViewer.js`:** `preparePhotoBlob(file, maxDim = 1600, quality = 0.82)`, `computeScaledDimensions`, `computePinDiameterPx`, `clientToNormalized`, `isClientPointInsideLayer`, `clampPan`, `zoomAroundPoint`, `findMarkerAtClientPoint`, `addMarker`, `moveMarker`, `removeMarker`, `clearAllMarkers`, `pushMarkerHistory`, `popMarkerHistory`, `createPhotoViewer(options)`.
 - **`js/scanner.js`:** `prepareImageForScan(file, maxDim = 1280)`, `scanReceiptImage(base64Jpeg, apiKey, signal)`, `enrichScannedItems(rawItems, mergedCatalog, learnedCategories)`.
 - **`js/ui.js`:** Rendering-Funktionen für Header, Einkaufsliste, Auswahlliste, Suchvorschläge, Bottom-Sheets (Klienten, Artikel-Editor, Einstellungen, Bulk-Import, Scan-Vorschau, Bestätigungsdialog), Foto-Lightbox, Swipe-Binding, Undo-Snackbar, Toast-Meldungen.

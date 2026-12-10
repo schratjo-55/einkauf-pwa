@@ -15,6 +15,7 @@ import {
   DEFAULT_SHOP_ID,
   SHOP_SUGGESTIONS,
   UNITS,
+  analyzeBulkImport,
   canDecreaseQty,
   formatNumberDeAT,
   formatQty,
@@ -333,6 +334,7 @@ export function createUI(actions) {
     headerClientName: document.getElementById('header-client-name'),
     menuBtn: document.getElementById('menu-btn'),
     shopBar: document.getElementById('shop-bar'),
+    updateBanner: document.getElementById('update-banner'),
     mainContent: document.getElementById('main-content'),
     snackbar: document.getElementById('snackbar'),
     suggestionsPopover: document.getElementById('suggestions-popover'),
@@ -427,6 +429,38 @@ export function createUI(actions) {
     snackbarTimer = setTimeout(() => {
       hideSnackbar();
     }, durationMs);
+  }
+
+  function hideUpdateBanner() {
+    if (!dom.updateBanner) return;
+    dom.updateBanner.hidden = true;
+    dom.updateBanner.replaceChildren();
+  }
+
+  function showUpdateBanner(onApplyUpdate) {
+    if (!dom.updateBanner) return;
+    dom.updateBanner.replaceChildren();
+
+    const text = el('span', '', 'Neue Version verfügbar');
+    const actionsWrap = el('div', 'update-banner-actions');
+
+    const applyBtn = el('button', 'update-banner-btn', 'Aktualisieren');
+    applyBtn.type = 'button';
+    applyBtn.addEventListener('click', () => {
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Lädt…';
+      onApplyUpdate();
+    });
+
+    const dismissBtn = el('button', 'update-banner-close');
+    dismissBtn.type = 'button';
+    dismissBtn.setAttribute('aria-label', 'Hinweis ausblenden');
+    dismissBtn.appendChild(ICONS.close());
+    dismissBtn.addEventListener('click', hideUpdateBanner);
+
+    actionsWrap.append(applyBtn, dismissBtn);
+    dom.updateBanner.append(text, actionsWrap);
+    dom.updateBanner.hidden = false;
   }
 
   // --- Bottom-Sheet-Hilfsfunktion ---
@@ -1892,6 +1926,191 @@ export function createUI(actions) {
     });
   }
 
+  // --- Bottom-Sheet: Bulk-Text-Import ---
+
+  function openBulkImportSheet(state) {
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    const activeShop = getActiveShop(state.activeClientId);
+
+    openSheet('Bulk-Text-Import', (body, close) => {
+      let target = 'list'; // 'base' | 'client' | 'list'
+
+      const form = el('form', 'sheet-body');
+      form.style.padding = '0';
+
+      const targetField = el('div', 'form-field');
+      targetField.appendChild(el('span', 'form-label', 'Ziel'));
+      const seg = el('div', 'segmented');
+      const targetOptions = [
+        { id: 'base', label: 'Grundkatalog' },
+        { id: 'client', label: `Klient (${activeClient.name})` },
+        {
+          id: 'list',
+          label:
+            activeShop.id === DEFAULT_SHOP_ID
+              ? 'Einkaufsliste'
+              : `Liste (${activeShop.name})`,
+        },
+      ];
+      const segBtns = [];
+      const syncTarget = () => {
+        for (const o of segBtns) {
+          o.btn.className = 'segmented-btn';
+          if (o.id === target) o.btn.classList.add('is-active', 'is-primary');
+        }
+        updatePreview();
+      };
+      for (const opt of targetOptions) {
+        const b = el('button', 'segmented-btn', opt.label);
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          target = opt.id;
+          syncTarget();
+        });
+        segBtns.push({ ...opt, btn: b });
+        seg.appendChild(b);
+      }
+      targetField.appendChild(seg);
+      form.appendChild(targetField);
+
+      const textField = el('div', 'form-field');
+      textField.appendChild(el('label', 'form-label', 'Artikel (ein Eintrag pro Zeile)'));
+      const textarea = el('textarea', 'form-textarea');
+      textarea.placeholder =
+        '- Paradeiser\n- 2x Vollmilch (bio)\n• 250 g Faschiertes\n• Semmeln';
+      textarea.setAttribute('aria-label', 'Artikelliste zum Importieren');
+      textField.appendChild(textarea);
+      form.appendChild(textField);
+
+      const statsEl = el('div', 'bulk-stats', 'Noch keine Artikel eingegeben.');
+      const previewWrap = el('div', 'bulk-preview-list');
+      form.append(statsEl, previewWrap);
+
+      const actionsWrap = el('div', 'sheet-actions');
+      const importBtn = el('button', 'btn btn-primary btn-block', 'Importieren');
+      importBtn.type = 'submit';
+      importBtn.disabled = true;
+      actionsWrap.appendChild(importBtn);
+      form.appendChild(actionsWrap);
+
+      function updatePreview() {
+        const analysis = analyzeBulkImport(
+          textarea.value,
+          state,
+          target,
+          activeClient.id,
+          activeShop.id
+        );
+        previewWrap.replaceChildren();
+
+        if (analysis.newCount === 0 && analysis.existingCount === 0) {
+          statsEl.className = 'bulk-stats';
+          statsEl.textContent = 'Noch keine Artikel eingegeben.';
+          importBtn.disabled = true;
+          importBtn.textContent = 'Importieren';
+          return;
+        }
+
+        const newWord = analysis.newCount === 1 ? 'neuer Artikel wird' : 'neue Artikel werden';
+        statsEl.className = analysis.newCount > 0 ? 'bulk-stats has-new' : 'bulk-stats';
+        statsEl.textContent = `${analysis.newCount} ${newWord} importiert, ${analysis.existingCount} bereits vorhanden`;
+
+        for (const item of analysis.toImport.slice(0, 8)) {
+          const catShort = CATEGORY_MAP[item.category]?.shortLabel || 'Sonstiges';
+          const qtyPrefix = item.unit || item.qty !== 1 ? `${formatQty(item.qty, item.unit)} ` : '';
+          previewWrap.appendChild(
+            el('span', 'bulk-preview-chip', `${qtyPrefix}${item.name} · ${catShort}`)
+          );
+        }
+        if (analysis.toImport.length > 8) {
+          previewWrap.appendChild(
+            el('span', 'bulk-preview-chip', `+${analysis.toImport.length - 8} weitere`)
+          );
+        }
+
+        importBtn.disabled = analysis.newCount === 0;
+        importBtn.textContent =
+          analysis.newCount === 1
+            ? '1 Artikel importieren'
+            : `${analysis.newCount} Artikel importieren`;
+      }
+
+      textarea.addEventListener('input', updatePreview);
+      syncTarget();
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        actions.onRunBulkImport(textarea.value, target);
+        close();
+      });
+
+      body.appendChild(form);
+    });
+  }
+
+  // --- Bottom-Sheet: JSON-Backup Import-Bestätigung ---
+
+  function openBackupImportConfirmSheet(parsedResult) {
+    const { summary, state: importedState } = parsedResult;
+    openSheet('Backup importieren?', (body, close) => {
+      if (summary.exportedAt) {
+        const d = new Date(summary.exportedAt);
+        if (!Number.isNaN(d.getTime())) {
+          body.appendChild(
+            el(
+              'span',
+              'form-hint',
+              `Exportiert am ${d.toLocaleString('de-AT', { dateStyle: 'medium', timeStyle: 'short' })} (Schema v${summary.schemaVersion})`
+            )
+          );
+        }
+      }
+
+      const grid = el('div', 'backup-summary-grid');
+      const cards = [
+        { val: summary.clientCount, label: summary.clientCount === 1 ? 'Klient' : 'Klienten' },
+        { val: summary.totalCatalogCount, label: 'Katalogartikel' },
+        { val: summary.openItemsCount, label: 'Offene Posten' },
+      ];
+      for (const c of cards) {
+        const card = el('div', 'backup-stat-card');
+        card.append(
+          el('span', 'backup-stat-value', String(c.val)),
+          el('span', 'backup-stat-label', c.label)
+        );
+        grid.appendChild(card);
+      }
+      body.appendChild(grid);
+
+      const warnCard = el('div', 'info-card');
+      warnCard.append(
+        el('span', 'info-card-title', 'Hinweis vor dem Überschreiben'),
+        el(
+          'span',
+          '',
+          'Der aktuelle lokale Datenstand (Klienten, Geschäfte, Kataloge und Listen) wird durch das Backup ersetzt. Lokale Zettel-Fotos verbleibender Klienten bleiben erhalten.'
+        )
+      );
+      body.appendChild(warnCard);
+
+      const actionsRow = el('div', 'sheet-actions-row');
+      const cancelBtn = el('button', 'btn btn-secondary', 'Abbrechen');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', close);
+
+      const confirmBtn = el('button', 'btn btn-primary', 'Überschreiben');
+      confirmBtn.type = 'button';
+      confirmBtn.addEventListener('click', () => {
+        actions.onConfirmBackupImport(importedState);
+        close();
+      });
+
+      actionsRow.append(cancelBtn, confirmBtn);
+      body.appendChild(actionsRow);
+    });
+  }
+
   // --- Bottom-Sheet: Menü-Sheet ---
 
   function openMenuSheet(state, storageInfo) {
@@ -1961,6 +2180,46 @@ export function createUI(actions) {
       }
 
       body.appendChild(listActions);
+      body.appendChild(el('div', 'divider'));
+
+      // Daten & Import
+      const dataField = el('div', 'form-field');
+      dataField.appendChild(el('span', 'form-label', 'Daten & Import'));
+
+      const dataActions = el('div', 'sheet-actions');
+      const bulkBtn = el('button', 'btn btn-secondary btn-block', 'Bulk-Text-Import');
+      bulkBtn.type = 'button';
+      bulkBtn.addEventListener('click', () => {
+        openBulkImportSheet(state);
+      });
+      dataActions.appendChild(bulkBtn);
+
+      const backupRow = el('div', 'sheet-actions-row');
+      const exportBtn = el('button', 'btn btn-secondary', 'JSON-Export');
+      exportBtn.type = 'button';
+      exportBtn.addEventListener('click', () => {
+        actions.onExportBackup();
+        close();
+      });
+
+      const importBtn = el('button', 'btn btn-secondary', 'JSON-Import');
+      importBtn.type = 'button';
+      importBtn.addEventListener('click', () => {
+        close();
+        actions.onTriggerBackupImport();
+      });
+      backupRow.append(exportBtn, importBtn);
+      dataActions.appendChild(backupRow);
+
+      dataField.append(
+        dataActions,
+        el(
+          'span',
+          'form-hint',
+          'Zettel-Fotos bleiben lokal am Gerät und sind nicht im JSON-Backup enthalten.'
+        )
+      );
+      body.appendChild(dataField);
 
       const storageCard = el('div', 'info-card');
       storageCard.appendChild(el('span', 'info-card-title', 'Lokaler Speicher (IndexedDB)'));
@@ -1977,16 +2236,16 @@ export function createUI(actions) {
       }
       body.appendChild(storageCard);
 
-      const m2Hint = el('div', 'info-card');
-      m2Hint.append(
-        el('span', 'info-card-title', 'Meilenstein 2 komplett (inkl. Foto-Zettel)'),
+      const m3Hint = el('div', 'info-card');
+      m3Hint.append(
+        el('span', 'info-card-title', 'Meilenstein 3 aktiv (Offline-PWA)'),
         el(
           'span',
           '',
-          'Service Worker, Manifest/Icons, JSON-Backup, Bulk-Text-Import, Wake Lock und optionaler Gemini-Scan folgen in M3/M4.'
+          'Offline-Caching, JSON-Backup und Bulk-Text-Import sind aktiv. Optionaler Gemini-KI-Scan folgt in Meilenstein 4.'
         )
       );
-      body.appendChild(m2Hint);
+      body.appendChild(m3Hint);
     });
   }
 
@@ -2007,12 +2266,16 @@ export function createUI(actions) {
     render,
     showSnackbar,
     hideSnackbar,
+    showUpdateBanner,
+    hideUpdateBanner,
     closeSheet,
     openClientsSheet,
     openShopsSheet,
     openQtyUnitSheet,
     openItemDetailSheet,
     openCatalogItemSheet,
+    openBulkImportSheet,
+    openBackupImportConfirmSheet,
     openMenuSheet,
     focusSearchInput: () => dom.searchInput.focus(),
   };
