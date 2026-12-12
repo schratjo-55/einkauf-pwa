@@ -345,7 +345,15 @@ const actions = {
     ui.showSnackbar('Einkaufsliste geleert', {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
-      onUndo: () => store.restoreListSnapshot(result.clientId, result.previousList),
+      onUndo: async () => {
+        store.restoreListSnapshot(result.clientId, result.previousList);
+        if (result.previousPhotosPromise) {
+          const photos = await result.previousPhotosPromise;
+          if (photos && photos.length > 0) {
+            await store.restoreScanPhotos(photos);
+          }
+        }
+      },
     });
   },
 

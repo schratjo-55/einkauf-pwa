@@ -22,6 +22,7 @@ import {
   formatQty,
   getActiveShop,
   getCatalogScopeCounts,
+  getCompleteShoppingButtonState,
   getIndirectShopNamesForItem,
   getListForShop,
   getOpenCountForShop,
@@ -214,8 +215,8 @@ function el(tag, className, text) {
 function formatBytes(bytes) {
   if (typeof bytes !== 'number' || Number.isNaN(bytes)) return 'Unbekannt';
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace('.', ',')} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace('.', ',')} MB`;
 }
 
 function findListItemForCatalog(shopList, catItem) {
@@ -380,6 +381,16 @@ export function createUI(actions) {
   let snackbarTimer = null;
   let chipStripScrollLeft = 0;
   let shopBarScrollLeft = 0;
+  let completeArmedKey = null;
+  let completeArmTimer = null;
+
+  function clearCompleteArm() {
+    if (completeArmTimer) {
+      clearTimeout(completeArmTimer);
+      completeArmTimer = null;
+    }
+    completeArmedKey = null;
+  }
 
   // --- Persistente Event-Listener ---
 
@@ -989,6 +1000,69 @@ export function createUI(actions) {
       frag.appendChild(chip);
     }
 
+    function buildCompleteShoppingSection({ openCount, doneCount, outOfStockCount }) {
+      const btnState = getCompleteShoppingButtonState({
+        openCount,
+        doneCount,
+        outOfStockCount,
+        photoCount,
+      });
+      if (!btnState.visible) {
+        clearCompleteArm();
+        return null;
+      }
+
+      const scopeKey = `${activeClient.id}:${activeShop.id}`;
+      if (completeArmedKey && completeArmedKey !== scopeKey) {
+        clearCompleteArm();
+      }
+
+      const wrap = el('div', 'shopping-complete-wrap');
+      const btn = el(
+        'button',
+        btnState.variant === 'primary'
+          ? 'btn btn-primary btn-block shopping-complete-btn'
+          : 'btn btn-secondary btn-block shopping-complete-btn'
+      );
+      btn.type = 'button';
+
+      function syncBtnVisual() {
+        const isArmed = completeArmedKey === scopeKey;
+        btn.classList.toggle('is-armed', isArmed);
+        btn.replaceChildren();
+        if (isArmed) {
+          btn.appendChild(el('span', '', 'Nochmal tippen zum Leeren'));
+          btn.setAttribute('aria-label', 'Nochmal tippen zum Leeren der Einkaufsliste');
+        } else {
+          if (btnState.isAllDone) {
+            btn.appendChild(ICONS.check());
+          }
+          btn.appendChild(el('span', '', btnState.label));
+          btn.setAttribute('aria-label', btnState.label);
+        }
+      }
+
+      syncBtnVisual();
+
+      btn.addEventListener('click', () => {
+        if (completeArmedKey !== scopeKey) {
+          clearCompleteArm();
+          completeArmedKey = scopeKey;
+          syncBtnVisual();
+          completeArmTimer = setTimeout(() => {
+            clearCompleteArm();
+            syncBtnVisual();
+          }, 3000);
+          return;
+        }
+        clearCompleteArm();
+        actions.onClearShoppingList();
+      });
+
+      wrap.appendChild(btn);
+      return wrap;
+    }
+
     if (list.length === 0) {
       const empty = el('section', 'empty-state');
       const iconWrap = el('div', 'empty-state-icon');
@@ -1013,6 +1087,16 @@ export function createUI(actions) {
       actWrap.appendChild(toCatalogBtn);
       empty.appendChild(actWrap);
       frag.appendChild(empty);
+
+      const completeSection = buildCompleteShoppingSection({
+        openCount: 0,
+        doneCount: 0,
+        outOfStockCount: 0,
+      });
+      if (completeSection) {
+        frag.appendChild(completeSection);
+      }
+
       dom.mainContent.replaceChildren(frag);
       return;
     }
@@ -1091,6 +1175,15 @@ export function createUI(actions) {
       }
 
       frag.appendChild(doneSection);
+    }
+
+    const completeSection = buildCompleteShoppingSection({
+      openCount: openItems.length,
+      doneCount: doneItems.length,
+      outOfStockCount: outOfStockItems.length,
+    });
+    if (completeSection) {
+      frag.appendChild(completeSection);
     }
 
     dom.mainContent.replaceChildren(frag);
@@ -2688,78 +2781,41 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet: Menü-Sheet ---
+  // --- Bottom-Sheet: Menü-Sheet (kompakt & scrollfrei auf 360×780) ---
 
   function openMenuSheet(state, storageInfo) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    const activeShop = getActiveShop(state.activeClientId);
-    const list = getListForShop(state.activeClientId, activeShop.id);
-    const doneCount = list.filter((i) => i.status === 'done').length;
 
     openSheet('Menü', (body, close) => {
-      const listActions = el('div', 'sheet-actions');
+      // Sektion „Verwalten“ (kompakte 2-Spalten-Buttonreihe)
+      const manageField = el('div', 'form-field');
+      manageField.appendChild(el('span', 'form-label', 'Verwalten'));
 
-      const manageClientsBtn = el(
-        'button',
-        'btn btn-secondary btn-block',
-        'Klienten verwalten'
-      );
+      const manageRow = el('div', 'sheet-actions-row');
+      const manageClientsBtn = el('button', 'btn btn-secondary', 'Klienten');
       manageClientsBtn.type = 'button';
       manageClientsBtn.addEventListener('click', () => {
         openClientsSheet(state);
       });
-      listActions.appendChild(manageClientsBtn);
 
       const manageShopsBtn = el(
         'button',
-        'btn btn-secondary btn-block',
-        `Geschäfte verwalten (${activeClient.shops?.length || 1})`
+        'btn btn-secondary',
+        `Geschäfte (${activeClient.shops?.length || 1})`
       );
       manageShopsBtn.type = 'button';
       manageShopsBtn.addEventListener('click', () => {
         openShopsSheet(state);
       });
-      listActions.appendChild(manageShopsBtn);
 
-      if (doneCount > 0) {
-        const clearDoneBtn = el(
-          'button',
-          'btn btn-secondary btn-block',
-          `Erledigte entfernen (${doneCount})`
-        );
-        clearDoneBtn.type = 'button';
-        clearDoneBtn.addEventListener('click', () => {
-          actions.onClearDoneItems();
-          close();
-        });
-        listActions.appendChild(clearDoneBtn);
-      }
+      manageRow.append(manageClientsBtn, manageShopsBtn);
+      manageField.appendChild(manageRow);
+      body.appendChild(manageField);
 
-      if (list.length > 0) {
-        let armed = false;
-        const clearLabel =
-          activeShop.id === DEFAULT_SHOP_ID
-            ? `Einkaufsliste von „${activeClient.name}“ leeren`
-            : `Liste „${activeShop.name}“ leeren`;
-        const clearAllBtn = el('button', 'btn btn-danger btn-block', clearLabel);
-        clearAllBtn.type = 'button';
-        clearAllBtn.addEventListener('click', () => {
-          if (!armed) {
-            armed = true;
-            clearAllBtn.textContent = `Wirklich alle ${list.length} Einträge leeren?`;
-            return;
-          }
-          actions.onClearShoppingList();
-          close();
-        });
-        listActions.appendChild(clearAllBtn);
-      }
-
-      body.appendChild(listActions);
       body.appendChild(el('div', 'divider'));
 
-      // Daten & Import
+      // Sektion „Daten & Import“
       const dataField = el('div', 'form-field');
       dataField.appendChild(el('span', 'form-label', 'Daten & Import'));
 
@@ -2790,42 +2846,21 @@ export function createUI(actions) {
 
       dataField.append(
         dataActions,
-        el(
-          'span',
-          'form-hint',
-          'Zettel-Fotos bleiben lokal am Gerät und sind nicht im JSON-Backup enthalten.'
-        )
+        el('span', 'form-hint', 'Foto-Zettel bleiben lokal am Gerät.')
       );
       body.appendChild(dataField);
 
-      const storageCard = el('div', 'info-card');
-      storageCard.appendChild(el('span', 'info-card-title', 'Lokaler Speicher (IndexedDB)'));
-      const persistText = !storageInfo.supported
-        ? 'Persistenz-API nicht verfügbar'
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v7)
+      const persistLabel = !storageInfo.supported
+        ? 'lokal'
         : storageInfo.persisted
-          ? 'Dauerhafter Speicher aktiv (persistiert)'
-          : 'Standard-Speicher (Browser entscheidet über Bereinigung)';
-      storageCard.appendChild(el('span', '', persistText));
-      if (typeof storageInfo.usage === 'number') {
-        storageCard.appendChild(
-          el('span', '', `Belegt: ${formatBytes(storageInfo.usage)}`)
-        );
-      }
-      body.appendChild(storageCard);
-
-      const m3Hint = el('div', 'info-card');
-      m3Hint.append(
-        el('span', 'info-card-title', 'Meilenstein 3 aktiv (Offline-PWA)'),
-        el(
-          'span',
-          '',
-          'Offline-Caching, JSON-Backup und Bulk-Text-Import sind aktiv. Optionaler Gemini-KI-Scan folgt in Meilenstein 4.'
-        )
-      );
-      body.appendChild(m3Hint);
-
-      const versionFooter = el('div', 'menu-version-footer', 'Version v6');
-      body.appendChild(versionFooter);
+          ? 'persistiert'
+          : 'Standard';
+      const statusLine =
+        typeof storageInfo.usage === 'number'
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v7`
+          : `Speicher: ${persistLabel} · v7`;
+      body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
 

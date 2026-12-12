@@ -2263,10 +2263,77 @@ export function removeListItem(itemId, clientId = state?.activeClientId) {
   return { removed, previousList, clientId };
 }
 
+export function getCompleteShoppingButtonState({
+  openCount = 0,
+  doneCount = 0,
+  outOfStockCount = 0,
+  photoCount = 0,
+} = {}) {
+  const hasAny = openCount + doneCount + outOfStockCount + photoCount > 0;
+  if (!hasAny) {
+    return { visible: false, variant: 'hidden', label: '', isAllDone: false };
+  }
+  if (openCount === 0) {
+    return {
+      visible: true,
+      variant: 'primary',
+      label: 'Einkauf fertig – Liste leeren',
+      isAllDone: true,
+    };
+  }
+  return {
+    visible: true,
+    variant: 'secondary',
+    label: 'Einkauf abschließen',
+    isAllDone: false,
+  };
+}
+
+export function applyClearShoppingList(appState, clientId, shopId = DEFAULT_SHOP_ID) {
+  if (!appState || !clientId) return null;
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  const list = Array.isArray(appState.shoppingLists?.[clientId])
+    ? appState.shoppingLists[clientId]
+    : [];
+  const previousList = cloneDeep(list);
+  appState.shoppingLists[clientId] = list.filter(
+    (entry) => (entry.shopId || DEFAULT_SHOP_ID) !== targetShop
+  );
+  return { previousList, clientId, shopId: targetShop };
+}
+
+export function applyRestoreListSnapshot(appState, clientId, itemsSnapshot) {
+  if (!appState || !clientId || !Array.isArray(itemsSnapshot)) return false;
+  appState.shoppingLists[clientId] = cloneDeep(itemsSnapshot);
+  return true;
+}
+
 export function restoreListSnapshot(clientId, itemsSnapshot) {
-  if (!state || !clientId || !Array.isArray(itemsSnapshot)) return;
-  state.shoppingLists[clientId] = cloneDeep(itemsSnapshot);
+  if (!applyRestoreListSnapshot(state, clientId, itemsSnapshot)) return;
   commit();
+}
+
+export function restoreScanPhotos(photoRecords) {
+  if (!db || !Array.isArray(photoRecords) || photoRecords.length === 0) {
+    return Promise.resolve(false);
+  }
+  const op = photoWriteQueue
+    .then(async () => {
+      for (const rec of photoRecords) {
+        if (rec && rec.id) {
+          await idbPut(STORE_SCAN_PHOTOS, undefined, rec);
+        }
+      }
+      await refreshPhotoCounts();
+      notify();
+      return true;
+    })
+    .catch((err) => {
+      console.warn('Scan-Fotos konnten beim Rückgängigmachen nicht wiederhergestellt werden:', err);
+      return false;
+    });
+  photoWriteQueue = op;
+  return op;
 }
 
 export function clearDoneItems(
@@ -2293,16 +2360,28 @@ export function clearShoppingList(
   shopId = getActiveShop(clientId)?.id
 ) {
   const targetShop = shopId || DEFAULT_SHOP_ID;
-  const list = getListForClient(clientId);
-  const previousList = cloneDeep(list);
-  state.shoppingLists[clientId] = list.filter(
-    (entry) => (entry.shopId || DEFAULT_SHOP_ID) !== targetShop
-  );
-  deleteScanPhotosForShop(clientId, targetShop).catch((err) => {
-    console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
-  });
+  const cleared = applyClearShoppingList(state, clientId, targetShop);
+  if (!cleared) return null;
+
+  const previousPhotosPromise = getScanPhotosForShop(clientId, targetShop)
+    .then(async (photos) => {
+      if (photos.length > 0) {
+        await deleteScanPhotosForShop(clientId, targetShop);
+      }
+      return photos;
+    })
+    .catch((err) => {
+      console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
+      return [];
+    });
+
   commit();
-  return { previousList, clientId };
+  return {
+    previousList: cleared.previousList,
+    clientId,
+    shopId: targetShop,
+    previousPhotosPromise,
+  };
 }
 
 export function updateSettings(partial) {
