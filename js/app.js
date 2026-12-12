@@ -12,6 +12,7 @@ const viewState = {
   activeTab: 'list', // 'list' | 'catalog'
   searchQuery: '',
   catalogCategory: 'all',
+  catalogScope: 'all', // 'shop' | 'client' | 'all'
   suggestionsOpen: false,
 };
 
@@ -19,6 +20,17 @@ let ui = null;
 let photoViewer = null;
 let photoFileInput = null;
 let backupFileInput = null;
+
+function syncCatalogScopeFallback() {
+  const state = store.getState();
+  if (!state) return;
+  const activeShop = store.getActiveShop(state.activeClientId);
+  viewState.catalogScope = store.resolveDefaultCatalogScope(
+    state,
+    state.activeClientId,
+    activeShop?.id
+  );
+}
 
 function renderApp() {
   const state = store.getState();
@@ -153,6 +165,12 @@ const actions = {
     renderApp();
   },
 
+  onSelectCatalogScope(scope) {
+    if (viewState.catalogScope === scope) return;
+    viewState.catalogScope = scope;
+    renderApp();
+  },
+
   onToggleItemCheck(item) {
     const nextStatus = item.status === 'open' ? 'done' : 'open';
     const res = store.setItemStatus(item.id, nextStatus);
@@ -198,6 +216,7 @@ const actions = {
   onSelectShop(shopId) {
     photoViewer?.close();
     store.setActiveShop(shopId);
+    syncCatalogScopeFallback();
     viewState.suggestionsOpen = false;
     renderApp();
   },
@@ -209,6 +228,8 @@ const actions = {
   onAddShop(name) {
     const res = store.addShop({ name, switchTo: true });
     if (res?.shop) {
+      syncCatalogScopeFallback();
+      renderApp();
       ui.showSnackbar(`Geschäft „${res.shop.name}“ aktiv`, { durationMs: 2000 });
     }
   },
@@ -220,6 +241,8 @@ const actions = {
   onDeleteShop(shopId) {
     const deleted = store.deleteShop(shopId);
     if (deleted) {
+      syncCatalogScopeFallback();
+      renderApp();
       ui.showSnackbar('Geschäft gelöscht', { durationMs: 2200 });
     }
   },
@@ -292,12 +315,15 @@ const actions = {
   onSelectClient(clientId) {
     photoViewer?.close();
     store.setActiveClient(clientId);
+    syncCatalogScopeFallback();
     viewState.suggestionsOpen = false;
     renderApp();
   },
 
   onAddClient({ name, color }) {
     store.addClient({ name, color, switchTo: true });
+    syncCatalogScopeFallback();
+    renderApp();
     ui.showSnackbar(`Klient „${name}“ angelegt`, { durationMs: 2400 });
   },
 
@@ -308,6 +334,8 @@ const actions = {
   onDeleteClient(clientId) {
     const deleted = store.deleteClient(clientId);
     if (deleted) {
+      syncCatalogScopeFallback();
+      renderApp();
       ui.showSnackbar('Klient gelöscht', { durationMs: 2400 });
     }
   },
@@ -333,12 +361,16 @@ const actions = {
     });
   },
 
-  onOpenAssignListsSheet(catalogItem) {
-    ui.openAssignListsSheet(store.getState(), catalogItem);
+  onOpenAssignSelectionsSheet(catalogItem) {
+    ui.openAssignSelectionsSheet(store.getState(), catalogItem);
   },
 
-  onToggleAssignShop(catalogItem, clientId, shopId) {
-    return store.toggleCatalogItemForClientShop(catalogItem, clientId, shopId);
+  onToggleClientSelection(catalogItem, clientId) {
+    return store.toggleClientSelection(catalogItem, clientId);
+  },
+
+  onToggleShopSelection(catalogItem, clientId, shopId) {
+    return store.toggleShopSelection(catalogItem, clientId, shopId);
   },
 
   onSaveCatalogItem(payload) {
@@ -365,6 +397,15 @@ const actions = {
           learn: payload.learn,
         });
         if (created) catalogRef = { baseId: null, clientItemId: created.id };
+      }
+
+      const createdId = catalogRef?.baseId || catalogRef?.clientItemId || null;
+      if (payload.alsoAddToSelection && createdId) {
+        store.addToSelection(
+          createdId,
+          activeClientId,
+          store.getActiveShop(activeClientId)?.id
+        );
       }
 
       if (payload.alsoAddToList && catalogRef) {
@@ -474,6 +515,7 @@ const actions = {
     photoViewer?.close();
     try {
       await store.applyImportedState(validatedState);
+      syncCatalogScopeFallback();
       viewState.searchQuery = '';
       viewState.suggestionsOpen = false;
       renderApp();
@@ -682,6 +724,8 @@ async function bootstrap() {
   store.subscribe(() => renderApp());
   try {
     await store.init();
+    syncCatalogScopeFallback();
+    renderApp();
   } catch (err) {
     console.error('Initialisierung fehlgeschlagen:', err);
     ui.showSnackbar('Lokale Datenbank konnte nicht geladen werden.', {

@@ -1,6 +1,6 @@
 /**
- * Lokaler IndexedDB-Store (einkaufsapp-db v1, AppState schemaVersion 2) und Domänenlogik für
- * Mandanten, Geschäfts-Listen, Einheiten, Grundkatalog + Klienten-Overrides, Einkaufslisten und Selbstlernen.
+ * Lokaler IndexedDB-Store (einkaufsapp-db v1, AppState schemaVersion 3) und Domänenlogik für
+ * Mandanten, Geschäfts-Listen, kuratierte Auswahllisten, Einheiten, Grundkatalog + Klienten-Overrides, Einkaufslisten und Selbstlernen.
  */
 
 import {
@@ -16,7 +16,7 @@ export const STORE_APP_STATE = 'appState';
 export const STORE_SCAN_PHOTOS = 'scanPhotos';
 export const KEY_ROOT = 'root';
 export const KEY_SECRETS = 'secrets';
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const DEFAULT_SHOP_ID = 'shop_default';
 export const DEFAULT_SHOP_NAME = 'Allgemein';
@@ -131,8 +131,31 @@ export function createId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
+function normalizeSelectionIds(rawIds) {
+  if (!Array.isArray(rawIds)) {
+    return { ids: [], changed: true };
+  }
+  const seen = new Set();
+  const ids = [];
+  let changed = false;
+  for (const raw of rawIds) {
+    if (typeof raw !== 'string') {
+      changed = true;
+      continue;
+    }
+    const clean = raw.trim();
+    if (!clean || seen.has(clean)) {
+      changed = true;
+      continue;
+    }
+    seen.add(clean);
+    ids.push(clean);
+  }
+  return { ids, changed };
+}
+
 export function createDefaultShops() {
-  return [{ id: DEFAULT_SHOP_ID, name: DEFAULT_SHOP_NAME }];
+  return [{ id: DEFAULT_SHOP_ID, name: DEFAULT_SHOP_NAME, selectionIds: [] }];
 }
 
 export function createDefaultState() {
@@ -148,6 +171,7 @@ export function createDefaultState() {
         color: CLIENT_COLORS[0],
         shops: createDefaultShops(),
         activeShopId: DEFAULT_SHOP_ID,
+        selectionIds: [],
         createdAt: now,
       },
     ],
@@ -165,8 +189,9 @@ export function createDefaultState() {
 }
 
 /**
- * Verlustfreie Migration & Integritätsprüfung (v1 -> v2):
- * - Ergänzt shops & activeShopId auf jedem Klienten (Standard: [{ id: 'shop_default', name: 'Allgemein' }])
+ * Verlustfreie Migration & Integritätsprüfung (v1/v2 -> v3):
+ * - Ergänzt shops & activeShopId auf jedem Klienten (Standard: [{ id: 'shop_default', name: 'Allgemein', selectionIds: [] }])
+ * - Ergänzt selectionIds: string[] auf jedem Client und jedem Shop (v2 -> v3)
  * - Ergänzt unit auf BaseCatalogItem / ClientCatalogItem / ShoppingListItem
  * - Ergänzt shopId auf jedem ShoppingListItem (Standard: erstes Geschäft / 'shop_default')
  */
@@ -185,8 +210,22 @@ export function migrateState(loaded) {
   const clients = loaded.clients.map((rawClient, idx) => {
     let shops = Array.isArray(rawClient.shops)
       ? rawClient.shops
-          .filter((s) => s && typeof s.id === 'string' && typeof s.name === 'string' && s.name.trim())
-          .map((s) => ({ id: s.id, name: s.name.trim() }))
+          .filter(
+            (s) =>
+              s &&
+              typeof s.id === 'string' &&
+              typeof s.name === 'string' &&
+              s.name.trim()
+          )
+          .map((s) => {
+            const normSel = normalizeSelectionIds(s.selectionIds);
+            if (normSel.changed) migrated = true;
+            return {
+              id: s.id,
+              name: s.name.trim(),
+              selectionIds: normSel.ids,
+            };
+          })
       : [];
 
     if (shops.length === 0) {
@@ -200,12 +239,16 @@ export function migrateState(loaded) {
       migrated = true;
     }
 
+    const clientSel = normalizeSelectionIds(rawClient.selectionIds);
+    if (clientSel.changed) migrated = true;
+
     return {
       id: rawClient.id || createId('client'),
       name: String(rawClient.name || 'Klient').trim() || 'Klient',
       color: rawClient.color || CLIENT_COLORS[idx % CLIENT_COLORS.length],
       shops,
       activeShopId,
+      selectionIds: clientSel.ids,
       createdAt: rawClient.createdAt || Date.now(),
     };
   });
@@ -1017,6 +1060,7 @@ export function addClient({ name, color, switchTo = true }) {
     color: chosenColor,
     shops: createDefaultShops(),
     activeShopId: DEFAULT_SHOP_ID,
+    selectionIds: [],
     createdAt: Date.now(),
   };
   state.clients.push(client);
@@ -1084,6 +1128,7 @@ export function addShop({ name, switchTo = true }, clientId = state?.activeClien
   const shop = {
     id: createId('shop'),
     name: cleanName,
+    selectionIds: [],
   };
   client.shops.push(shop);
   if (switchTo) {
@@ -1219,6 +1264,20 @@ export function updateBaseItem(
   return item;
 }
 
+function removeIdsFromAllSelections(appState, idSet) {
+  if (!appState || !idSet || idSet.size === 0) return;
+  for (const client of appState.clients || []) {
+    if (Array.isArray(client.selectionIds)) {
+      client.selectionIds = client.selectionIds.filter((id) => !idSet.has(id));
+    }
+    for (const shop of client.shops || []) {
+      if (Array.isArray(shop.selectionIds)) {
+        shop.selectionIds = shop.selectionIds.filter((id) => !idSet.has(id));
+      }
+    }
+  }
+}
+
 export function applyDeleteBaseItem(appState, baseId) {
   if (!appState || !baseId) return null;
   const baseItem = (appState.baseCatalog || []).find((b) => b.id === baseId);
@@ -1228,6 +1287,7 @@ export function applyDeleteBaseItem(appState, baseId) {
     baseCatalog: cloneDeep(appState.baseCatalog),
     clientCatalog: cloneDeep(appState.clientCatalog),
     shoppingLists: cloneDeep(appState.shoppingLists),
+    clients: cloneDeep(appState.clients),
   };
 
   const removedOverrideIds = new Set(
@@ -1240,6 +1300,8 @@ export function applyDeleteBaseItem(appState, baseId) {
   appState.clientCatalog = (appState.clientCatalog || []).filter(
     (entry) => entry.baseRefId !== baseId
   );
+
+  removeIdsFromAllSelections(appState, new Set([baseId, ...removedOverrideIds]));
 
   for (const list of Object.values(appState.shoppingLists || {})) {
     if (!Array.isArray(list)) continue;
@@ -1273,11 +1335,14 @@ export function applyDeleteClientItem(appState, clientItemId) {
     baseCatalog: cloneDeep(appState.baseCatalog),
     clientCatalog: cloneDeep(appState.clientCatalog),
     shoppingLists: cloneDeep(appState.shoppingLists),
+    clients: cloneDeep(appState.clients),
   };
 
   appState.clientCatalog = appState.clientCatalog.filter(
     (entry) => entry.id !== clientItemId
   );
+
+  removeIdsFromAllSelections(appState, new Set([clientItemId]));
 
   for (const list of Object.values(appState.shoppingLists || {})) {
     if (!Array.isArray(list)) continue;
@@ -1314,6 +1379,9 @@ export function applyRestoreCatalogSnapshot(appState, snapshot) {
   appState.clientCatalog = cloneDeep(snapshot.clientCatalog);
   if (snapshot.shoppingLists && typeof snapshot.shoppingLists === 'object') {
     appState.shoppingLists = cloneDeep(snapshot.shoppingLists);
+  }
+  if (Array.isArray(snapshot.clients)) {
+    appState.clients = cloneDeep(snapshot.clients);
   }
   return true;
 }
@@ -1483,6 +1551,253 @@ export function deleteClientItem(clientItemId) {
 
 export function restoreCatalogSnapshot(snapshot) {
   if (!applyRestoreCatalogSnapshot(state, snapshot)) return false;
+  commit();
+  return true;
+}
+
+// --- Dreistufige kuratierte Auswahllisten (Gesamt -> Klient -> Geschäft) ---
+
+export function getCatalogItemId(catalogItem) {
+  if (!catalogItem) return null;
+  return catalogItem.baseId || catalogItem.clientItemId || catalogItem.id || null;
+}
+
+export function getShopSelectionIdSet(client, shopId) {
+  if (!client || !shopId) return new Set();
+  const shop = (client.shops || []).find((s) => s.id === shopId);
+  return new Set(Array.isArray(shop?.selectionIds) ? shop.selectionIds : []);
+}
+
+export function getClientSelectionIdSet(client) {
+  const union = new Set();
+  if (!client) return union;
+  for (const id of client.selectionIds || []) {
+    if (id) union.add(id);
+  }
+  for (const shop of client.shops || []) {
+    for (const id of shop.selectionIds || []) {
+      if (id) union.add(id);
+    }
+  }
+  return union;
+}
+
+export function isItemInClientSelection(appState, catalogItem, clientId) {
+  const id = getCatalogItemId(catalogItem);
+  if (!appState || !id || !clientId) return false;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  return Boolean(client && Array.isArray(client.selectionIds) && client.selectionIds.includes(id));
+}
+
+export function isItemInShopSelection(appState, catalogItem, clientId, shopId) {
+  const id = getCatalogItemId(catalogItem);
+  if (!appState || !id || !clientId || !shopId) return false;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  const shop = client?.shops?.find((s) => s.id === shopId);
+  return Boolean(shop && Array.isArray(shop.selectionIds) && shop.selectionIds.includes(id));
+}
+
+export function isItemInActiveCuratedSelection(appState, catalogItem, clientId, shopId) {
+  const id = getCatalogItemId(catalogItem);
+  if (!appState || !id || !clientId) return null;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client) return null;
+
+  if (shopId && shopId !== DEFAULT_SHOP_ID) {
+    if (getShopSelectionIdSet(client, shopId).has(id)) {
+      return 'shop';
+    }
+  }
+  if (catalogItem.baseId === null || getClientSelectionIdSet(client).has(id)) {
+    return 'client';
+  }
+  return null;
+}
+
+export function filterCatalogByScope(appState, clientId, shopId, scope = 'all') {
+  const mergedAll = mergeCatalogForClient(appState, clientId);
+  if (scope === 'all') return mergedAll;
+
+  const client = (appState?.clients || []).find((c) => c.id === clientId);
+  if (!client) return [];
+
+  if (scope === 'shop') {
+    if (!shopId || shopId === DEFAULT_SHOP_ID) return [];
+    const shopIds = getShopSelectionIdSet(client, shopId);
+    return mergedAll.filter((item) => shopIds.has(getCatalogItemId(item)));
+  }
+
+  // 'client': Vereinigungsmenge aus client.selectionIds, allen shop.selectionIds und rein klientenspezifischen Artikeln (baseId === null)
+  const clientUnionIds = getClientSelectionIdSet(client);
+  return mergedAll.filter(
+    (item) => item.baseId === null || clientUnionIds.has(getCatalogItemId(item))
+  );
+}
+
+export function getCatalogScopeCounts(appState, clientId, shopId) {
+  const mergedAll = mergeCatalogForClient(appState, clientId);
+  const client = (appState?.clients || []).find((c) => c.id === clientId);
+  if (!client) {
+    return { shop: 0, client: 0, all: mergedAll.length };
+  }
+
+  const hasNamedShop = Boolean(shopId && shopId !== DEFAULT_SHOP_ID);
+  const shopIds = hasNamedShop ? getShopSelectionIdSet(client, shopId) : null;
+  const clientUnionIds = getClientSelectionIdSet(client);
+
+  let shopCount = 0;
+  let clientCount = 0;
+
+  for (const item of mergedAll) {
+    const id = getCatalogItemId(item);
+    if (hasNamedShop && shopIds.has(id)) {
+      shopCount += 1;
+    }
+    if (item.baseId === null || clientUnionIds.has(id)) {
+      clientCount += 1;
+    }
+  }
+
+  return {
+    shop: shopCount,
+    client: clientCount,
+    all: mergedAll.length,
+  };
+}
+
+export function resolveDefaultCatalogScope(appState, clientId, shopId) {
+  const counts = getCatalogScopeCounts(appState, clientId, shopId);
+  if (shopId && shopId !== DEFAULT_SHOP_ID && counts.shop > 0) {
+    return 'shop';
+  }
+  if (counts.client > 0) {
+    return 'client';
+  }
+  return 'all';
+}
+
+export function searchCatalogWithFallback(
+  appState,
+  clientId,
+  shopId,
+  scope,
+  query,
+  categoryId = 'all'
+) {
+  const effectiveScope =
+    scope === 'shop' && (!shopId || shopId === DEFAULT_SHOP_ID)
+      ? 'client'
+      : scope || 'all';
+  const scopedItems = filterCatalogByScope(appState, clientId, shopId, effectiveScope);
+  const searchedPrimary = searchMergedCatalog(scopedItems, query);
+  const primary =
+    categoryId === 'all'
+      ? searchedPrimary
+      : searchedPrimary.filter((item) => item.category === categoryId);
+
+  const hasQuery = String(query ?? '').trim().length > 0;
+  if (effectiveScope === 'all' || !hasQuery) {
+    return { primary, secondary: [] };
+  }
+
+  const allItems = mergeCatalogForClient(appState, clientId);
+  const searchedAll = searchMergedCatalog(allItems, query);
+  const allFiltered =
+    categoryId === 'all'
+      ? searchedAll
+      : searchedAll.filter((item) => item.category === categoryId);
+
+  const primaryKeys = new Set(primary.map((item) => item.key));
+  const secondary = allFiltered.filter((item) => !primaryKeys.has(item.key));
+
+  return { primary, secondary };
+}
+
+export function applyToggleClientSelection(appState, catalogItem, clientId) {
+  const itemId = getCatalogItemId(catalogItem);
+  if (!appState || !itemId || !clientId) return null;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client) return null;
+
+  if (!Array.isArray(client.selectionIds)) {
+    client.selectionIds = [];
+  }
+  const idx = client.selectionIds.indexOf(itemId);
+  let selected;
+  if (idx !== -1) {
+    client.selectionIds.splice(idx, 1);
+    selected = false;
+  } else {
+    client.selectionIds.push(itemId);
+    selected = true;
+  }
+  return { itemId, clientId, target: 'client', selected };
+}
+
+export function applyToggleShopSelection(appState, catalogItem, clientId, shopId) {
+  const itemId = getCatalogItemId(catalogItem);
+  if (!appState || !itemId || !clientId || !shopId) return null;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  const shop = client?.shops?.find((s) => s.id === shopId);
+  if (!shop) return null;
+
+  if (!Array.isArray(shop.selectionIds)) {
+    shop.selectionIds = [];
+  }
+  const idx = shop.selectionIds.indexOf(itemId);
+  let selected;
+  if (idx !== -1) {
+    shop.selectionIds.splice(idx, 1);
+    selected = false;
+  } else {
+    shop.selectionIds.push(itemId);
+    selected = true;
+  }
+  return { itemId, clientId, shopId, target: 'shop', selected };
+}
+
+export function applyAddToSelection(appState, itemId, clientId, shopId) {
+  if (!appState || !itemId || !clientId) return false;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client) return false;
+
+  if (shopId && shopId !== DEFAULT_SHOP_ID) {
+    const shop = (client.shops || []).find((s) => s.id === shopId);
+    if (!shop) return false;
+    if (!Array.isArray(shop.selectionIds)) shop.selectionIds = [];
+    if (!shop.selectionIds.includes(itemId)) {
+      shop.selectionIds.push(itemId);
+    }
+    return true;
+  }
+
+  if (!Array.isArray(client.selectionIds)) client.selectionIds = [];
+  if (!client.selectionIds.includes(itemId)) {
+    client.selectionIds.push(itemId);
+  }
+  return true;
+}
+
+export function toggleClientSelection(catalogItem, clientId) {
+  const result = applyToggleClientSelection(state, catalogItem, clientId);
+  if (!result) return null;
+  commit();
+  return result;
+}
+
+export function toggleShopSelection(catalogItem, clientId, shopId) {
+  const result = applyToggleShopSelection(state, catalogItem, clientId, shopId);
+  if (!result) return null;
+  commit();
+  return result;
+}
+
+export function addToSelection(
+  itemId,
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  if (!applyAddToSelection(state, itemId, clientId, shopId)) return false;
   commit();
   return true;
 }
