@@ -24,10 +24,72 @@ export const CATEGORY_ORDER = Object.freeze(
   Object.fromEntries(CATEGORIES.map((cat, index) => [cat.id, index]))
 );
 
+export const DEFAULT_CATEGORY_ORDER = Object.freeze(CATEGORIES.map((cat) => cat.id));
+
 export const VALID_CATEGORY_IDS = new Set(CATEGORIES.map((cat) => cat.id));
 
 export function isValidCategory(id) {
   return typeof id === 'string' && VALID_CATEGORY_IDS.has(id);
+}
+
+/**
+ * Normalisiert eine benutzerdefinierte Kategorie-Reihenfolge:
+ * - Behält alle gültigen, eindeutigen Kategorie-IDs in der angegebenen Reihenfolge
+ * - Ignoriert ungültige oder doppelte IDs
+ * - Ergänzt fehlende/neue Kategorie-IDs am Ende in Standardreihenfolge
+ */
+export function normalizeCategoryOrder(rawOrder) {
+  const seen = new Set();
+  const result = [];
+  if (Array.isArray(rawOrder)) {
+    for (const id of rawOrder) {
+      if (isValidCategory(id) && !seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+  }
+  for (const id of DEFAULT_CATEGORY_ORDER) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+/**
+ * Pflegt eine neu sortierte Teilmenge (z. B. aktuell sichtbare Einkaufslisten-Kategorien)
+ * per Slot-Replacement in die vollständige Kategorie-Reihenfolge ein.
+ * Alle nicht enthaltenen (unsichtbaren) Kategorien behalten exakt ihre bisherige Position.
+ */
+export function mergeVisibleCategoryOrder(fullOrder, reorderedVisibleIds) {
+  const base = normalizeCategoryOrder(fullOrder);
+  if (!Array.isArray(reorderedVisibleIds) || reorderedVisibleIds.length === 0) {
+    return base;
+  }
+  const cleanVisible = [];
+  const visibleSet = new Set();
+  for (const id of reorderedVisibleIds) {
+    if (isValidCategory(id) && !visibleSet.has(id)) {
+      visibleSet.add(id);
+      cleanVisible.push(id);
+    }
+  }
+  if (cleanVisible.length <= 1) {
+    return base;
+  }
+  const slotIndices = [];
+  for (let i = 0; i < base.length; i += 1) {
+    if (visibleSet.has(base[i])) {
+      slotIndices.push(i);
+    }
+  }
+  const result = [...base];
+  for (let i = 0; i < slotIndices.length; i += 1) {
+    result[slotIndices[i]] = cleanVisible[i];
+  }
+  return result;
 }
 
 export const AT_COLLATOR = new Intl.Collator('de-AT', {

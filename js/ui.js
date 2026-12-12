@@ -26,6 +26,7 @@ import {
   getIndirectShopNamesForItem,
   getListForShop,
   getOpenCountForShop,
+  getOrderedCategories,
   getPhotoCountForShop,
   isItemInActiveCuratedSelection,
   isItemInClientSelection,
@@ -115,6 +116,18 @@ const ICONS = {
           'stroke-width': '2.1',
           'stroke-linecap': 'round',
         },
+      ],
+      'icon icon-sm'
+    ),
+  grip: () =>
+    createSvgIcon(
+      [
+        { tag: 'circle', cx: '9', cy: '6', r: '1.5', fill: 'currentColor' },
+        { tag: 'circle', cx: '15', cy: '6', r: '1.5', fill: 'currentColor' },
+        { tag: 'circle', cx: '9', cy: '12', r: '1.5', fill: 'currentColor' },
+        { tag: 'circle', cx: '15', cy: '12', r: '1.5', fill: 'currentColor' },
+        { tag: 'circle', cx: '9', cy: '18', r: '1.5', fill: 'currentColor' },
+        { tag: 'circle', cx: '15', cy: '18', r: '1.5', fill: 'currentColor' },
       ],
       'icon icon-sm'
     ),
@@ -554,6 +567,325 @@ export function createUI(actions) {
     dom.sheetRoot.hidden = false;
   }
 
+  // --- Touch-sicheres Drag & Drop (Pointer Events, kein HTML5 draggable) ---
+
+  /**
+   * Horizontales Long-Press-Drag für Chip-Leisten (Geschäfte & Kategorien).
+   * - Schnelles Wischen scrollt nativ ohne Verzögerung.
+   * - setPointerCapture wird erst nach Ablauf von longPressMs (350 ms, < 8 px Bewegung) gesetzt.
+   * - pointercancel setzt Zustand und DOM-Reihenfolge sauber zurück.
+   */
+  function attachHorizontalLongPressDrag(
+    container,
+    {
+      itemSelector,
+      idAttr,
+      longPressMs = 350,
+      moveTolerancePx = 8,
+      onReorder,
+    }
+  ) {
+    let timer = null;
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let activeItem = null;
+    let dragActive = false;
+    let suppressNextClick = false;
+    let initialSnapshot = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const restoreInitialOrder = () => {
+      if (!initialSnapshot) return;
+      for (const node of initialSnapshot) {
+        if (node.parentNode === container) {
+          container.appendChild(node);
+        }
+      }
+    };
+
+    const finish = (cancelled) => {
+      clearTimer();
+      const wasActive = dragActive;
+      const item = activeItem;
+      const pid = pointerId;
+
+      dragActive = false;
+      activeItem = null;
+      pointerId = null;
+
+      container.classList.remove('is-reordering');
+      if (item) item.classList.remove('is-dragging');
+      if (wasActive && pid !== null) {
+        try {
+          if (container.hasPointerCapture?.(pid)) {
+            container.releasePointerCapture(pid);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (wasActive) {
+        if (cancelled) {
+          restoreInitialOrder();
+        } else {
+          const orderedIds = Array.from(container.querySelectorAll(itemSelector))
+            .map((elNode) => elNode.getAttribute(idAttr))
+            .filter(Boolean);
+          onReorder?.(orderedIds);
+        }
+        setTimeout(() => {
+          suppressNextClick = false;
+        }, 80);
+      }
+      initialSnapshot = null;
+    };
+
+    container.addEventListener(
+      'click',
+      (e) => {
+        if (!suppressNextClick) return;
+        e.preventDefault();
+        e.stopPropagation();
+        suppressNextClick = false;
+      },
+      true
+    );
+
+    container.addEventListener('contextmenu', (e) => {
+      if (e.target.closest(itemSelector)) {
+        e.preventDefault();
+      }
+    });
+
+    container.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (pointerId !== null) return;
+      const item = e.target.closest(itemSelector);
+      if (!item || !container.contains(item)) return;
+      if (container.querySelectorAll(itemSelector).length <= 1) return;
+
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      activeItem = item;
+      dragActive = false;
+      initialSnapshot = Array.from(container.children);
+
+      clearTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        if (!activeItem || pointerId === null) return;
+        dragActive = true;
+        suppressNextClick = true;
+        container.classList.add('is-reordering');
+        activeItem.classList.add('is-dragging');
+        try {
+          container.setPointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+        navigator.vibrate?.(15);
+      }, longPressMs);
+    });
+
+    container.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId || !activeItem) return;
+
+      if (!dragActive) {
+        const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+        if (dist >= moveTolerancePx) {
+          finish(true);
+        }
+        return;
+      }
+
+      // Sanftes Edge-Auto-Scrolling innerhalb der Chip-Leiste
+      const cRect = container.getBoundingClientRect();
+      const edgeZone = 36;
+      if (e.clientX < cRect.left + edgeZone) {
+        container.scrollLeft -= 10;
+      } else if (e.clientX > cRect.right - edgeZone) {
+        container.scrollLeft += 10;
+      }
+
+      const siblings = Array.from(container.querySelectorAll(itemSelector));
+      let insertBeforeNode = null;
+      for (const sib of siblings) {
+        if (sib === activeItem) continue;
+        const rect = sib.getBoundingClientRect();
+        if (e.clientX < rect.left + rect.width / 2) {
+          insertBeforeNode = sib;
+          break;
+        }
+      }
+
+      if (insertBeforeNode) {
+        if (activeItem.nextSibling !== insertBeforeNode) {
+          container.insertBefore(activeItem, insertBeforeNode);
+        }
+      } else {
+        const lastDraggable = siblings[siblings.length - 1];
+        if (lastDraggable && lastDraggable !== activeItem) {
+          container.insertBefore(activeItem, lastDraggable.nextSibling);
+        }
+      }
+    });
+
+    container.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finish(false);
+    });
+
+    container.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finish(true);
+    });
+  }
+
+  /**
+   * Vertikales Griff-Drag für Listen (Geschäfte-Sheet, Kategorien-Sheet, Einkaufslisten-Kategorien).
+   * - Aktiviert sich ausschließlich am ⋮⋮-Griff (touch-action: none nur auf dem Griff).
+   * - setPointerCapture nur am Griff bei aktivem Drag; pointercancel stellt Ausgangszustand her.
+   */
+  function attachVerticalHandleDrag(
+    container,
+    {
+      itemSelector,
+      handleSelector = '.drag-handle',
+      idAttr,
+      scrollContainer = null,
+      onDragStart,
+      onDragEnd,
+      onReorder,
+    }
+  ) {
+    let pointerId = null;
+    let activeItem = null;
+    let activeHandle = null;
+    let initialSnapshot = null;
+
+    const restoreInitialOrder = () => {
+      if (!initialSnapshot) return;
+      for (const node of initialSnapshot) {
+        if (node.parentNode === container) {
+          container.appendChild(node);
+        }
+      }
+    };
+
+    const finish = (cancelled) => {
+      if (pointerId === null || !activeItem) return;
+      const pid = pointerId;
+      const item = activeItem;
+      const handle = activeHandle;
+
+      pointerId = null;
+      activeItem = null;
+      activeHandle = null;
+
+      item.classList.remove('is-dragging');
+      if (handle) {
+        try {
+          if (handle.hasPointerCapture?.(pid)) {
+            handle.releasePointerCapture(pid);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      onDragEnd?.(cancelled);
+
+      if (cancelled) {
+        restoreInitialOrder();
+      } else {
+        const orderedIds = Array.from(container.querySelectorAll(itemSelector))
+          .map((elNode) => elNode.getAttribute(idAttr))
+          .filter(Boolean);
+        onReorder?.(orderedIds);
+      }
+      initialSnapshot = null;
+    };
+
+    container.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (pointerId !== null) return;
+      const handle = e.target.closest(handleSelector);
+      if (!handle || !container.contains(handle)) return;
+      const item = handle.closest(itemSelector);
+      if (!item || !container.contains(item)) return;
+      if (container.querySelectorAll(itemSelector).length <= 1) return;
+
+      pointerId = e.pointerId;
+      activeItem = item;
+      activeHandle = handle;
+      initialSnapshot = Array.from(container.children);
+
+      item.classList.add('is-dragging');
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      navigator.vibrate?.(12);
+      onDragStart?.(item);
+    });
+
+    container.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId || !activeItem) return;
+
+      if (scrollContainer) {
+        const scRect = scrollContainer.getBoundingClientRect();
+        const edgeZone = 48;
+        if (e.clientY < scRect.top + edgeZone) {
+          scrollContainer.scrollTop -= 12;
+        } else if (e.clientY > scRect.bottom - edgeZone) {
+          scrollContainer.scrollTop += 12;
+        }
+      }
+
+      const siblings = Array.from(container.querySelectorAll(itemSelector));
+      let insertBeforeNode = null;
+      for (const sib of siblings) {
+        if (sib === activeItem) continue;
+        const rect = sib.getBoundingClientRect();
+        if (e.clientY < rect.top + rect.height / 2) {
+          insertBeforeNode = sib;
+          break;
+        }
+      }
+
+      if (insertBeforeNode) {
+        if (activeItem.nextSibling !== insertBeforeNode) {
+          container.insertBefore(activeItem, insertBeforeNode);
+        }
+      } else {
+        const lastDraggable = siblings[siblings.length - 1];
+        if (lastDraggable && lastDraggable !== activeItem) {
+          container.insertBefore(activeItem, lastDraggable.nextSibling);
+        }
+      }
+    });
+
+    container.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finish(false);
+    });
+
+    container.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finish(true);
+    });
+  }
+
   // --- Rendering: Header, Geschäfts-Leiste & Chrome ---
 
   function renderShopBar(state) {
@@ -574,6 +906,7 @@ export function createUI(actions) {
       const openCount = getOpenCountForShop(activeClient.id, shop.id);
       const btn = el('button', 'shop-chip');
       btn.type = 'button';
+      btn.dataset.shopId = shop.id;
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', String(isActive));
       if (isActive) btn.classList.add('is-active');
@@ -584,6 +917,15 @@ export function createUI(actions) {
       }
       btn.addEventListener('click', () => actions.onSelectShop(shop.id));
       strip.appendChild(btn);
+    }
+
+    if ((activeClient.shops || []).length > 1) {
+      attachHorizontalLongPressDrag(strip, {
+        itemSelector: '.shop-chip[data-shop-id]',
+        idAttr: 'data-shop-id',
+        onReorder: (orderedShopIds) =>
+          actions.onReorderShops(activeClient.id, orderedShopIds),
+      });
     }
 
     const addBtn = el('button', 'shop-add-btn');
@@ -1130,25 +1472,56 @@ export function createUI(actions) {
       .filter((i) => i.status === 'done')
       .sort((a, b) => compareDeAT(a.name, b.name));
 
-    for (const cat of CATEGORIES) {
+    const orderedCategories = getOrderedCategories(state);
+    const categoriesWrap = el('div', 'shopping-categories-wrap');
+
+    for (const cat of orderedCategories) {
       const catItems = openItems
         .filter((i) => i.category === cat.id)
         .sort((a, b) => compareDeAT(a.name, b.name));
       if (catItems.length === 0) continue;
 
       const section = el('section', 'category-section');
+      section.dataset.catId = cat.id;
       const header = el('div', 'section-header');
-      header.append(
-        el('h2', 'section-title', cat.label),
-        el('span', 'section-count', String(catItems.length))
-      );
+
+      const headerLeft = el('div', 'section-header-left');
+      const grip = el('span', 'drag-handle is-compact');
+      grip.setAttribute('role', 'button');
+      grip.setAttribute('aria-label', `Kategorie ${cat.label} verschieben`);
+      grip.setAttribute('title', 'Kategorie verschieben');
+      grip.appendChild(ICONS.grip());
+      headerLeft.append(grip, el('h2', 'section-title', cat.label));
+
+      header.append(headerLeft, el('span', 'section-count', String(catItems.length)));
 
       const ul = el('ul', 'item-list');
       for (const item of catItems) {
         ul.appendChild(buildListRow(item));
       }
       section.append(header, ul);
-      frag.appendChild(section);
+      categoriesWrap.appendChild(section);
+    }
+
+    if (categoriesWrap.children.length > 0) {
+      if (categoriesWrap.children.length > 1) {
+        attachVerticalHandleDrag(categoriesWrap, {
+          itemSelector: '.category-section[data-cat-id]',
+          handleSelector: '.drag-handle',
+          idAttr: 'data-cat-id',
+          scrollContainer: dom.mainContent,
+          onDragStart: () => {
+            categoriesWrap.classList.add('is-reordering-categories');
+          },
+          onDragEnd: () => {
+            categoriesWrap.classList.remove('is-reordering-categories');
+          },
+          onReorder: (visibleCategoryIds) => {
+            actions.onReorderCategories(visibleCategoryIds);
+          },
+        });
+      }
+      frag.appendChild(categoriesWrap);
     }
 
     if (outOfStockItems.length > 0) {
@@ -1349,13 +1722,20 @@ export function createUI(actions) {
     allChip.addEventListener('click', () => actions.onSelectCatalogCategory('all'));
     strip.appendChild(allChip);
 
-    for (const cat of CATEGORIES) {
+    for (const cat of getOrderedCategories(state)) {
       const chip = el('button', 'filter-chip', cat.shortLabel);
       chip.type = 'button';
+      chip.dataset.catId = cat.id;
       if (viewState.catalogCategory === cat.id) chip.classList.add('is-active');
       chip.addEventListener('click', () => actions.onSelectCatalogCategory(cat.id));
       strip.appendChild(chip);
     }
+
+    attachHorizontalLongPressDrag(strip, {
+      itemSelector: '.filter-chip[data-cat-id]',
+      idAttr: 'data-cat-id',
+      onReorder: (orderedCategoryIds) => actions.onReorderCategories(orderedCategoryIds),
+    });
 
     const addNewBtn = el('button', 'catalog-add-btn');
     addNewBtn.type = 'button';
@@ -1685,8 +2065,15 @@ export function createUI(actions) {
         const shopItems = getListForShop(activeClient.id, shop.id);
         const openCount = shopItems.filter((i) => i.status === 'open').length;
 
-        const row = el('div', 'client-row');
+        const row = el('div', 'client-row shop-manage-row');
+        row.dataset.shopId = shop.id;
         if (isActive) row.classList.add('is-active');
+
+        const grip = el('span', 'drag-handle');
+        grip.setAttribute('role', 'button');
+        grip.setAttribute('aria-label', `${shop.name} verschieben`);
+        grip.setAttribute('title', 'Reihenfolge ändern');
+        grip.appendChild(ICONS.grip());
 
         const selectBtn = el('button', 'client-row-select');
         selectBtn.type = 'button';
@@ -1716,8 +2103,19 @@ export function createUI(actions) {
           openEditShopSheet(shop, (activeClient.shops || []).length > 1, shopItems.length);
         });
 
-        row.append(selectBtn, editBtn);
+        row.append(grip, selectBtn, editBtn);
         listWrap.appendChild(row);
+      }
+
+      if ((activeClient.shops || []).length > 1) {
+        attachVerticalHandleDrag(listWrap, {
+          itemSelector: '.shop-manage-row[data-shop-id]',
+          handleSelector: '.drag-handle',
+          idAttr: 'data-shop-id',
+          scrollContainer: dom.sheetBody,
+          onReorder: (orderedShopIds) =>
+            actions.onReorderShops(activeClient.id, orderedShopIds),
+        });
       }
 
       body.appendChild(listWrap);
@@ -2877,6 +3275,82 @@ export function createUI(actions) {
     });
   }
 
+  // --- Bottom-Sheet: Kategorien-Reihenfolge (Supermarkt-Laufweg) ---
+
+  function openCategoriesSheet(state) {
+    openSheet('Kategorien', (body, close) => {
+      body.appendChild(
+        el(
+          'p',
+          'form-hint',
+          'Ziehe am Griff, um die Laufweg-Reihenfolge für Einkaufsliste und Auswahlliste festzulegen.'
+        )
+      );
+
+      const listWrap = el('div', 'category-order-list');
+
+      const updatePositionBadges = () => {
+        const rows = listWrap.querySelectorAll('.category-order-row');
+        rows.forEach((rowNode, index) => {
+          const posNode = rowNode.querySelector('.category-order-pos');
+          if (posNode) posNode.textContent = String(index + 1);
+        });
+      };
+
+      const renderRows = (orderedCats) => {
+        listWrap.replaceChildren();
+        orderedCats.forEach((cat, idx) => {
+          const row = el('div', 'category-order-row');
+          row.dataset.catId = cat.id;
+
+          const grip = el('span', 'drag-handle');
+          grip.setAttribute('role', 'button');
+          grip.setAttribute('aria-label', `${cat.label} verschieben`);
+          grip.appendChild(ICONS.grip());
+
+          const label = el('span', 'category-order-label', cat.label);
+          const pos = el('span', 'category-order-pos', String(idx + 1));
+
+          row.append(grip, label, pos);
+          listWrap.appendChild(row);
+        });
+      };
+
+      renderRows(getOrderedCategories(state));
+
+      attachVerticalHandleDrag(listWrap, {
+        itemSelector: '.category-order-row[data-cat-id]',
+        handleSelector: '.drag-handle',
+        idAttr: 'data-cat-id',
+        scrollContainer: dom.sheetBody,
+        onReorder: (orderedCategoryIds) => {
+          updatePositionBadges();
+          actions.onReorderCategories(orderedCategoryIds);
+        },
+      });
+
+      body.appendChild(listWrap);
+
+      const footer = el('div', 'sheet-footer-sticky');
+      const footerRow = el('div', 'sheet-actions-row');
+
+      const resetBtn = el('button', 'btn btn-secondary', 'Standard wiederherstellen');
+      resetBtn.type = 'button';
+      resetBtn.addEventListener('click', () => {
+        actions.onResetCategoryOrder();
+        renderRows(CATEGORIES);
+      });
+
+      const doneBtn = el('button', 'btn btn-primary', 'Fertig');
+      doneBtn.type = 'button';
+      doneBtn.addEventListener('click', () => close());
+
+      footerRow.append(resetBtn, doneBtn);
+      footer.appendChild(footerRow);
+      body.appendChild(footer);
+    });
+  }
+
   // --- Bottom-Sheet: Menü-Sheet (kompakt & scrollfrei auf 360×780) ---
 
   function openMenuSheet(state, storageInfo, viewState = {}) {
@@ -2884,11 +3358,11 @@ export function createUI(actions) {
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
 
     openSheet('Menü', (body, close) => {
-      // Sektion „Verwalten“ (kompakte 2-Spalten-Buttonreihe)
+      // Sektion „Verwalten“ (kompakte 3-Spalten-Buttonreihe)
       const manageField = el('div', 'form-field');
       manageField.appendChild(el('span', 'form-label', 'Verwalten'));
 
-      const manageRow = el('div', 'sheet-actions-row');
+      const manageRow = el('div', 'sheet-actions-row is-3col');
       const manageClientsBtn = el('button', 'btn btn-secondary', 'Klienten');
       manageClientsBtn.type = 'button';
       manageClientsBtn.addEventListener('click', () => {
@@ -2905,7 +3379,13 @@ export function createUI(actions) {
         openShopsSheet(state);
       });
 
-      manageRow.append(manageClientsBtn, manageShopsBtn);
+      const manageCategoriesBtn = el('button', 'btn btn-secondary', 'Kategorien');
+      manageCategoriesBtn.type = 'button';
+      manageCategoriesBtn.addEventListener('click', () => {
+        openCategoriesSheet(state);
+      });
+
+      manageRow.append(manageClientsBtn, manageShopsBtn, manageCategoriesBtn);
       manageField.appendChild(manageRow);
       body.appendChild(manageField);
 
@@ -2946,7 +3426,7 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v8)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v9)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -2954,8 +3434,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v8`
-          : `Speicher: ${persistLabel} · v8`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v9`
+          : `Speicher: ${persistLabel} · v9`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -2982,6 +3462,7 @@ export function createUI(actions) {
     closeSheet,
     openClientsSheet,
     openShopsSheet,
+    openCategoriesSheet,
     openQtyUnitSheet,
     openItemDetailSheet,
     openCatalogItemSheet,

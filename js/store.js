@@ -4,10 +4,15 @@
  */
 
 import {
+  CATEGORIES,
+  CATEGORY_MAP,
+  DEFAULT_CATEGORY_ORDER,
   categorizeItem,
   compareDeAT,
   detectCategory,
   isValidCategory,
+  mergeVisibleCategoryOrder,
+  normalizeCategoryOrder,
   normalizeItemName,
 } from './categories.js';
 
@@ -185,6 +190,7 @@ export function createDefaultState() {
     settings: {
       wakeLockEnabled: true,
       doneSectionOpen: true,
+      categoryOrder: [...DEFAULT_CATEGORY_ORDER],
     },
   };
 }
@@ -326,6 +332,14 @@ export function migrateState(loaded) {
     });
   }
 
+  const rawCategoryOrder = loaded.settings?.categoryOrder;
+  const categoryOrder = normalizeCategoryOrder(rawCategoryOrder);
+  const hasIdenticalCategoryOrder =
+    Array.isArray(rawCategoryOrder) &&
+    rawCategoryOrder.length === categoryOrder.length &&
+    rawCategoryOrder.every((id, i) => id === categoryOrder[i]);
+  if (!hasIdenticalCategoryOrder) migrated = true;
+
   const normalized = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     activeClientId,
@@ -340,6 +354,7 @@ export function migrateState(loaded) {
     settings: {
       wakeLockEnabled: loaded.settings?.wakeLockEnabled ?? true,
       doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
+      categoryOrder,
     },
   };
 
@@ -1169,6 +1184,116 @@ export function deleteShop(shopId, clientId = state?.activeClientId) {
   });
   commit();
   return true;
+}
+
+/**
+ * Pure Funktion: Sortiert die Geschäfte eines Klienten (inkl. "Allgemein")
+ * nach orderedShopIds. Nicht gelistete bestehende Geschäfte bleiben dahinter erhalten;
+ * unbekannte oder doppelte IDs werden ignoriert.
+ */
+export function applyReorderShops(appState, clientId, orderedShopIds) {
+  if (!appState || !Array.isArray(appState.clients) || !Array.isArray(orderedShopIds)) {
+    return false;
+  }
+  const client = appState.clients.find((c) => c.id === clientId);
+  if (!client || !Array.isArray(client.shops) || client.shops.length <= 1) {
+    return false;
+  }
+  const shopMap = new Map(client.shops.map((s) => [s.id, s]));
+  const seen = new Set();
+  const nextShops = [];
+
+  for (const id of orderedShopIds) {
+    if (typeof id === 'string' && shopMap.has(id) && !seen.has(id)) {
+      seen.add(id);
+      nextShops.push(shopMap.get(id));
+    }
+  }
+  for (const shop of client.shops) {
+    if (!seen.has(shop.id)) {
+      seen.add(shop.id);
+      nextShops.push(shop);
+    }
+  }
+
+  const changed = nextShops.some((shop, idx) => shop.id !== client.shops[idx]?.id);
+  if (!changed) return false;
+
+  client.shops = nextShops;
+  return true;
+}
+
+export function reorderShops(clientId, orderedShopIds) {
+  const targetClientId = clientId || state?.activeClientId;
+  const changed = applyReorderShops(state, targetClientId, orderedShopIds);
+  if (changed) commit();
+  return changed;
+}
+
+// --- Individuelle Kategorie-Reihenfolge (settings.categoryOrder) ---
+
+/**
+ * Liefert alle 10 Kategorie-Objekte in der aktuell konfigurierten Reihenfolge
+ * (garantiert vollständig & frei von ungültigen IDs).
+ */
+export function getOrderedCategories(appState = state) {
+  const order = normalizeCategoryOrder(appState?.settings?.categoryOrder);
+  return order.map((id) => CATEGORY_MAP[id]).filter(Boolean);
+}
+
+/**
+ * Pure Funktion: Übernimmt eine vollständige oder partielle (sichtbare)
+ * Kategorie-Reihenfolge in appState.settings.categoryOrder.
+ */
+export function applyReorderCategories(appState, orderedCategoryIds) {
+  if (!appState || !Array.isArray(orderedCategoryIds) || orderedCategoryIds.length === 0) {
+    return false;
+  }
+  if (!appState.settings || typeof appState.settings !== 'object') {
+    appState.settings = {
+      wakeLockEnabled: true,
+      doneSectionOpen: true,
+      categoryOrder: [...DEFAULT_CATEGORY_ORDER],
+    };
+  }
+  const current = normalizeCategoryOrder(appState.settings.categoryOrder);
+  const next = mergeVisibleCategoryOrder(current, orderedCategoryIds);
+  const changed = next.some((id, idx) => id !== current[idx]);
+  if (!changed) return false;
+  appState.settings.categoryOrder = next;
+  return true;
+}
+
+export function reorderCategories(orderedCategoryIds) {
+  const changed = applyReorderCategories(state, orderedCategoryIds);
+  if (changed) commit();
+  return changed;
+}
+
+/**
+ * Pure Funktion: Setzt settings.categoryOrder auf die Standard-Laufweg-Reihenfolge zurück.
+ */
+export function applyResetCategoryOrder(appState) {
+  if (!appState) return false;
+  if (!appState.settings || typeof appState.settings !== 'object') {
+    appState.settings = {
+      wakeLockEnabled: true,
+      doneSectionOpen: true,
+      categoryOrder: [...DEFAULT_CATEGORY_ORDER],
+    };
+    return true;
+  }
+  const current = normalizeCategoryOrder(appState.settings.categoryOrder);
+  const changed = current.some((id, idx) => id !== DEFAULT_CATEGORY_ORDER[idx]);
+  if (!changed) return false;
+  appState.settings.categoryOrder = [...DEFAULT_CATEGORY_ORDER];
+  return true;
+}
+
+export function resetCategoryOrder() {
+  const changed = applyResetCategoryOrder(state);
+  if (changed) commit();
+  return changed;
 }
 
 // --- Katalog & Klienten-Overrides ---

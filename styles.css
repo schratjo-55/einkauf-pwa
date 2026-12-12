@@ -2575,6 +2575,160 @@ select:focus-visible {
   text-overflow: ellipsis;
 }
 
+/* --- Touch-sicheres Drag & Drop (v9) --- */
+
+.drag-handle {
+  width: 34px;
+  min-width: 34px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.drag-handle:active {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+  cursor: grabbing;
+}
+
+.drag-handle.is-compact {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  margin-left: -4px;
+}
+
+.drag-handle .icon {
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+
+.section-header-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.shopping-categories-wrap {
+  display: block;
+}
+
+.shopping-categories-wrap.is-reordering-categories .category-section {
+  margin-bottom: 8px;
+}
+
+.shopping-categories-wrap.is-reordering-categories .section-header {
+  position: relative;
+  top: 0;
+  padding: 10px 10px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.shopping-categories-wrap.is-reordering-categories .item-list {
+  display: none;
+}
+
+.shopping-categories-wrap.is-reordering-categories .category-section.is-dragging .section-header {
+  background-color: var(--bg-elevated);
+  border-color: var(--accent-primary);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  transform: scale(1.015);
+  z-index: 12;
+}
+
+.shop-strip.is-reordering,
+.chip-strip.is-reordering {
+  touch-action: none;
+}
+
+.shop-chip.is-dragging,
+.filter-chip.is-dragging,
+.chip.is-dragging {
+  position: relative;
+  z-index: 10;
+  transform: scale(1.06);
+  border-color: var(--accent-primary);
+  background-color: var(--bg-elevated);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.shop-manage-row.is-dragging,
+.category-order-row.is-dragging {
+  position: relative;
+  z-index: 10;
+  background-color: var(--bg-elevated);
+  border-color: var(--accent-primary);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  transform: scale(1.015);
+}
+
+.category-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.category-order-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 12px 6px 6px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.category-order-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-order-pos {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.sheet-actions-row.is-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sheet-actions-row.is-3col .btn {
+  padding: 8px 6px;
+  font-size: 13px;
+  min-height: 44px;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

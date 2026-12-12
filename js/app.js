@@ -361,6 +361,22 @@ const actions = {
     ui.openClientsSheet(store.getState());
   },
 
+  onReorderShops(clientId, orderedShopIds) {
+    store.reorderShops(clientId, orderedShopIds);
+  },
+
+  onReorderCategories(orderedCategoryIds) {
+    store.reorderCategories(orderedCategoryIds);
+  },
+
+  onResetCategoryOrder() {
+    const changed = store.resetCategoryOrder();
+    if (changed) {
+      ui.showSnackbar('Standard-Reihenfolge wiederhergestellt', { durationMs: 2200 });
+    }
+    return changed;
+  },
+
   onSelectClient(clientId) {
     photoViewer?.close();
     resetSelectionPickMode();
