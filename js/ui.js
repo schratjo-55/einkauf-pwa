@@ -32,6 +32,7 @@ import {
   getOrderedCategories,
   getPhotoCountForShop,
   getPhotoCountFromMap,
+  getUnusedBaseCatalogItems,
   hasCustomShopCategoryOrder,
   isItemInActiveCuratedSelection,
   isItemInClientSelection,
@@ -46,6 +47,7 @@ import {
 } from './store.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const UNUSED_CATEGORY_FILTER = '__unused__';
 
 function createSvgIcon(paths, className = 'icon') {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -1852,6 +1854,17 @@ export function createUI(actions) {
 
   // --- Rendering: Tab 2 Auswahlliste (dreistufig kuratiert + 1-Tap-Toggle + übergreifende Suche) ---
 
+  let unusedPurgeArmed = false;
+  let unusedPurgeTimer = null;
+
+  function clearUnusedPurgeArm() {
+    unusedPurgeArmed = false;
+    if (unusedPurgeTimer) {
+      clearTimeout(unusedPurgeTimer);
+      unusedPurgeTimer = null;
+    }
+  }
+
   function renderCatalogView(state, viewState) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
@@ -1871,23 +1884,52 @@ export function createUI(actions) {
         ? 'client'
         : viewState.catalogScope || 'all';
     const counts = getCatalogScopeCounts(state, activeClient.id, activeShop.id);
-    const { primary, secondary } = isPickMode
-      ? searchCatalogWithFallback(
-          state,
-          activeClient.id,
-          activeShop.id,
-          'all',
-          viewState.searchQuery,
-          viewState.catalogCategory
-        )
-      : searchCatalogWithFallback(
-          state,
-          activeClient.id,
-          activeShop.id,
-          effectiveScope,
-          viewState.searchQuery,
-          viewState.catalogCategory
-        );
+
+    // v15: Ungenutzte Gesamtkatalog-Artikel (nur in Gesamt außerhalb von selectionPickMode)
+    const unusedBaseItems = getUnusedBaseCatalogItems(state);
+    const unusedCount = unusedBaseItems.length;
+    const unusedIdSet = new Set(unusedBaseItems.map((b) => b.id));
+    const canShowUnusedFilter = !isPickMode && effectiveScope === 'all' && unusedCount > 0;
+
+    if (viewState.catalogCategory === UNUSED_CATEGORY_FILTER && !canShowUnusedFilter) {
+      viewState.catalogCategory = 'all';
+      clearUnusedPurgeArm();
+    }
+    const isUnusedView =
+      canShowUnusedFilter && viewState.catalogCategory === UNUSED_CATEGORY_FILTER;
+    if (!isUnusedView) {
+      clearUnusedPurgeArm();
+    }
+
+    let primary;
+    let secondary;
+    if (isUnusedView) {
+      const unusedMerged = mergedAll.filter((item) => item.baseId && unusedIdSet.has(item.baseId));
+      primary = viewState.searchQuery.trim()
+        ? searchMergedCatalog(unusedMerged, viewState.searchQuery)
+        : unusedMerged;
+      secondary = [];
+    } else {
+      const searchRes = isPickMode
+        ? searchCatalogWithFallback(
+            state,
+            activeClient.id,
+            activeShop.id,
+            'all',
+            viewState.searchQuery,
+            viewState.catalogCategory
+          )
+        : searchCatalogWithFallback(
+            state,
+            activeClient.id,
+            activeShop.id,
+            effectiveScope,
+            viewState.searchQuery,
+            viewState.catalogCategory
+          );
+      primary = searchRes.primary;
+      secondary = searchRes.secondary;
+    }
 
     const frag = document.createDocumentFragment();
 
@@ -1989,6 +2031,20 @@ export function createUI(actions) {
     allChip.addEventListener('click', () => actions.onSelectCatalogCategory('all'));
     strip.appendChild(allChip);
 
+    if (canShowUnusedFilter) {
+      const unusedChip = el(
+        'button',
+        'filter-chip is-unused-filter',
+        `Ungenutzt (${unusedCount})`
+      );
+      unusedChip.type = 'button';
+      if (isUnusedView) unusedChip.classList.add('is-active');
+      unusedChip.addEventListener('click', () =>
+        actions.onSelectCatalogCategory(UNUSED_CATEGORY_FILTER)
+      );
+      strip.appendChild(unusedChip);
+    }
+
     for (const cat of getOrderedCategories(state, activeClient.id, activeShop.id)) {
       const chip = el('button', 'filter-chip', cat.shortLabel);
       chip.type = 'button';
@@ -2013,6 +2069,39 @@ export function createUI(actions) {
 
     toolbar.append(strip, addNewBtn);
     stickyHeader.appendChild(toolbar);
+
+    if (isUnusedView) {
+      const unusedBar = el('div', 'catalog-unused-bar');
+      const countText =
+        unusedCount === 1
+          ? '1 ungenutzter Artikel'
+          : `${unusedCount} ungenutzte Artikel`;
+      const purgeBtn = el(
+        'button',
+        unusedPurgeArmed ? 'catalog-unused-purge-btn is-armed' : 'catalog-unused-purge-btn',
+        unusedPurgeArmed ? `Nochmal tippen (${unusedCount} löschen)` : 'Alle entfernen'
+      );
+      purgeBtn.type = 'button';
+      purgeBtn.addEventListener('click', () => {
+        if (!unusedPurgeArmed) {
+          unusedPurgeArmed = true;
+          purgeBtn.classList.add('is-armed');
+          purgeBtn.textContent = `Nochmal tippen (${unusedCount} löschen)`;
+          if (unusedPurgeTimer) clearTimeout(unusedPurgeTimer);
+          unusedPurgeTimer = setTimeout(() => {
+            clearUnusedPurgeArm();
+            purgeBtn.classList.remove('is-armed');
+            purgeBtn.textContent = 'Alle entfernen';
+          }, 3000);
+          return;
+        }
+        clearUnusedPurgeArm();
+        actions.onPurgeUnusedCatalogItems();
+      });
+      unusedBar.append(el('span', 'catalog-unused-hint', countText), purgeBtn);
+      stickyHeader.appendChild(unusedBar);
+    }
+
     frag.appendChild(stickyHeader);
 
     const q = viewState.searchQuery.trim();
@@ -3769,7 +3858,9 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Daten zurücksetzen (2-Tap-Bestätigung mit 3-s-Timeout) ---
 
-  function openResetSheet() {
+  function openResetSheet(state) {
+    const unusedCount = getUnusedBaseCatalogItems(state).length;
+
     openSheet('Daten zurücksetzen', (body, close) => {
       const backupBtn = el(
         'button',
@@ -3804,10 +3895,22 @@ export function createUI(actions) {
 
       const defs = [
         {
+          id: 'unused',
+          title: `Ungenutzte Katalog-Artikel bereinigen (${unusedCount})`,
+          desc:
+            unusedCount === 0
+              ? 'Alle Artikel sind in Verwendung'
+              : 'Entfernt Artikel aus dem Gesamtkatalog, die nirgends zugeordnet sind',
+          danger: false,
+          disabled: unusedCount === 0,
+          run: () => actions.onPurgeUnusedCatalogItems(),
+        },
+        {
           id: 'seed',
           title: 'Grundkatalog auf Standard zurücksetzen',
           desc: 'Stellt Standard-Artikel wieder her; Klienten & Einkaufslisten bleiben',
           danger: false,
+          disabled: false,
           run: () => actions.onResetBaseCatalogToDefault(),
         },
         {
@@ -3815,6 +3918,7 @@ export function createUI(actions) {
           title: 'Grundkatalog komplett leeren',
           desc: 'Entfernt alle Artikel im Gesamtkatalog für einen Start bei 0',
           danger: false,
+          disabled: false,
           run: () => actions.onClearBaseCatalog(),
         },
         {
@@ -3822,6 +3926,7 @@ export function createUI(actions) {
           title: 'Alle App-Daten löschen (Werkseinstellungen)',
           desc: 'Löscht alle Klienten, Listen, Auswahllisten & Foto-Zettel unwiderruflich',
           danger: true,
+          disabled: false,
           run: () => actions.onFactoryResetApp(),
         },
       ];
@@ -3832,27 +3937,30 @@ export function createUI(actions) {
           def.danger ? 'reset-action-card is-danger' : 'reset-action-card'
         );
         btn.type = 'button';
+        if (def.disabled) btn.disabled = true;
         const titleEl = el('span', 'reset-action-title', def.title);
         const descEl = el('span', 'reset-action-desc', def.desc);
         btn.append(titleEl, descEl);
 
         cardRefs.set(def.id, { btn, titleEl, defaultTitle: def.title });
 
-        btn.addEventListener('click', () => {
-          if (armedId !== def.id) {
-            clearArm();
-            armedId = def.id;
-            btn.classList.add('is-armed');
-            titleEl.textContent = 'Nochmal tippen zum Bestätigen';
-            armTimer = setTimeout(() => {
+        if (!def.disabled) {
+          btn.addEventListener('click', () => {
+            if (armedId !== def.id) {
               clearArm();
-            }, 3000);
-            return;
-          }
-          clearArm();
-          close();
-          def.run();
-        });
+              armedId = def.id;
+              btn.classList.add('is-armed');
+              titleEl.textContent = 'Nochmal tippen zum Bestätigen';
+              armTimer = setTimeout(() => {
+                clearArm();
+              }, 3000);
+              return;
+            }
+            clearArm();
+            close();
+            def.run();
+          });
+        }
 
         listWrap.appendChild(btn);
       }
@@ -3943,11 +4051,11 @@ export function createUI(actions) {
       );
       resetTriggerBtn.type = 'button';
       resetTriggerBtn.addEventListener('click', () => {
-        openResetSheet();
+        openResetSheet(state);
       });
       body.appendChild(resetTriggerBtn);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v14)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v15)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -3955,8 +4063,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v14`
-          : `Speicher: ${persistLabel} · v14`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v15`
+          : `Speicher: ${persistLabel} · v15`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

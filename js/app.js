@@ -609,6 +609,27 @@ const actions = {
     ui.openBulkImportSheet(store.getState(), viewState);
   },
 
+  onPurgeUnusedCatalogItems() {
+    const res = store.purgeUnusedBaseCatalogItems();
+    if (!res || res.removedCount === 0) return;
+    if (viewState.catalogCategory === '__unused__') {
+      viewState.catalogCategory = 'all';
+    }
+    renderApp();
+    const label =
+      res.removedCount === 1
+        ? '1 ungenutzter Artikel entfernt'
+        : `${res.removedCount} ungenutzte Artikel entfernt`;
+    ui.showSnackbar(label, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => {
+        store.restoreCatalogSnapshot(res.snapshot);
+        renderApp();
+      },
+    });
+  },
+
   onResetBaseCatalogToDefault() {
     const res = store.resetBaseCatalogToDefault();
     if (!res) return;

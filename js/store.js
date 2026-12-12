@@ -2145,6 +2145,92 @@ export function applyFactoryReset() {
   return createDefaultState({ seedBaseCatalog: true });
 }
 
+/**
+ * Pure Hilfsfunktion (v15): Liefert alle Einträge aus baseCatalog, die weder in irgendeiner
+ * client.selectionIds / shop.selectionIds aller Klienten vorkommen noch aktiv (open / out_of_stock)
+ * auf irgendeiner Einkaufsliste referenziert sind (ID oder normalisierter Name).
+ */
+export function getUnusedBaseCatalogItems(appState = state) {
+  if (!appState || !Array.isArray(appState.baseCatalog) || appState.baseCatalog.length === 0) {
+    return [];
+  }
+
+  const usedBaseIds = new Set();
+  const usedActiveNames = new Set();
+
+  for (const client of appState.clients || []) {
+    if (Array.isArray(client.selectionIds)) {
+      for (const id of client.selectionIds) usedBaseIds.add(id);
+    }
+    for (const shop of client.shops || []) {
+      if (Array.isArray(shop.selectionIds)) {
+        for (const id of shop.selectionIds) usedBaseIds.add(id);
+      }
+    }
+  }
+
+  const overrideBaseByClientItemId = new Map();
+  for (const entry of appState.clientCatalog || []) {
+    if (entry?.id && entry.baseRefId) {
+      overrideBaseByClientItemId.set(entry.id, entry.baseRefId);
+    }
+  }
+
+  for (const list of Object.values(appState.shoppingLists || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!entry || (entry.status !== 'open' && entry.status !== 'out_of_stock')) continue;
+      if (entry.catalogRef?.baseId) {
+        usedBaseIds.add(entry.catalogRef.baseId);
+      }
+      if (entry.catalogRef?.clientItemId && overrideBaseByClientItemId.has(entry.catalogRef.clientItemId)) {
+        usedBaseIds.add(overrideBaseByClientItemId.get(entry.catalogRef.clientItemId));
+      }
+      if (entry.catalogItemId) {
+        usedBaseIds.add(entry.catalogItemId);
+      }
+      const norm = normalizeItemName(entry.name);
+      if (norm) usedActiveNames.add(norm);
+    }
+  }
+
+  return appState.baseCatalog.filter(
+    (b) => !usedBaseIds.has(b.id) && !usedActiveNames.has(normalizeItemName(b.name))
+  );
+}
+
+export function applyPurgeUnusedBaseCatalogItems(appState) {
+  if (!appState) return { removedCount: 0, snapshot: null };
+  const unused = getUnusedBaseCatalogItems(appState);
+  if (unused.length === 0) {
+    return { removedCount: 0, snapshot: null };
+  }
+
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    clients: cloneDeep(appState.clients || []),
+  };
+
+  const unusedIdSet = new Set(unused.map((b) => b.id));
+  appState.baseCatalog = appState.baseCatalog.filter((b) => !unusedIdSet.has(b.id));
+  pruneOrphanedCatalogRefs(appState);
+
+  return {
+    removedCount: unused.length,
+    snapshot,
+  };
+}
+
+export function purgeUnusedBaseCatalogItems() {
+  const result = applyPurgeUnusedBaseCatalogItems(state);
+  if (result.removedCount > 0) {
+    commit();
+  }
+  return result;
+}
+
 export async function factoryResetApp() {
   await clearAllScanPhotos();
   state = applyFactoryReset();
