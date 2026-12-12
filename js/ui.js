@@ -3767,6 +3767,100 @@ export function createUI(actions) {
     });
   }
 
+  // --- Bottom-Sheet: Daten zurücksetzen (2-Tap-Bestätigung mit 3-s-Timeout) ---
+
+  function openResetSheet() {
+    openSheet('Daten zurücksetzen', (body, close) => {
+      const backupBtn = el(
+        'button',
+        'btn btn-secondary btn-block',
+        'Vorher JSON-Backup sichern'
+      );
+      backupBtn.type = 'button';
+      backupBtn.addEventListener('click', () => {
+        actions.onExportBackup();
+      });
+      body.appendChild(backupBtn);
+
+      body.appendChild(el('div', 'divider'));
+
+      const listWrap = el('div', 'reset-action-list');
+      let armedId = null;
+      let armTimer = null;
+      const cardRefs = new Map();
+
+      function clearArm() {
+        if (armTimer) {
+          clearTimeout(armTimer);
+          armTimer = null;
+        }
+        if (armedId && cardRefs.has(armedId)) {
+          const prev = cardRefs.get(armedId);
+          prev.btn.classList.remove('is-armed');
+          prev.titleEl.textContent = prev.defaultTitle;
+        }
+        armedId = null;
+      }
+
+      const defs = [
+        {
+          id: 'seed',
+          title: 'Grundkatalog auf Standard zurücksetzen',
+          desc: 'Stellt Standard-Artikel wieder her; Klienten & Einkaufslisten bleiben',
+          danger: false,
+          run: () => actions.onResetBaseCatalogToDefault(),
+        },
+        {
+          id: 'clear',
+          title: 'Grundkatalog komplett leeren',
+          desc: 'Entfernt alle Artikel im Gesamtkatalog für einen Start bei 0',
+          danger: false,
+          run: () => actions.onClearBaseCatalog(),
+        },
+        {
+          id: 'factory',
+          title: 'Alle App-Daten löschen (Werkseinstellungen)',
+          desc: 'Löscht alle Klienten, Listen, Auswahllisten & Foto-Zettel unwiderruflich',
+          danger: true,
+          run: () => actions.onFactoryResetApp(),
+        },
+      ];
+
+      for (const def of defs) {
+        const btn = el(
+          'button',
+          def.danger ? 'reset-action-card is-danger' : 'reset-action-card'
+        );
+        btn.type = 'button';
+        const titleEl = el('span', 'reset-action-title', def.title);
+        const descEl = el('span', 'reset-action-desc', def.desc);
+        btn.append(titleEl, descEl);
+
+        cardRefs.set(def.id, { btn, titleEl, defaultTitle: def.title });
+
+        btn.addEventListener('click', () => {
+          if (armedId !== def.id) {
+            clearArm();
+            armedId = def.id;
+            btn.classList.add('is-armed');
+            titleEl.textContent = 'Nochmal tippen zum Bestätigen';
+            armTimer = setTimeout(() => {
+              clearArm();
+            }, 3000);
+            return;
+          }
+          clearArm();
+          close();
+          def.run();
+        });
+
+        listWrap.appendChild(btn);
+      }
+
+      body.appendChild(listWrap);
+    });
+  }
+
   // --- Bottom-Sheet: Menü-Sheet (kompakt & scrollfrei auf 360×780) ---
 
   function openMenuSheet(state, storageInfo, viewState = {}) {
@@ -3842,7 +3936,18 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v13)
+      const resetTriggerBtn = el(
+        'button',
+        'btn btn-secondary btn-block menu-reset-trigger',
+        'Zurücksetzen…'
+      );
+      resetTriggerBtn.type = 'button';
+      resetTriggerBtn.addEventListener('click', () => {
+        openResetSheet();
+      });
+      body.appendChild(resetTriggerBtn);
+
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v14)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -3850,8 +3955,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v13`
-          : `Speicher: ${persistLabel} · v13`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v14`
+          : `Speicher: ${persistLabel} · v14`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -3885,6 +3990,7 @@ export function createUI(actions) {
     openAssignSelectionsSheet,
     openBulkImportSheet,
     openBackupImportConfirmSheet,
+    openResetSheet,
     openMenuSheet,
     focusSearchInput: () => dom.searchInput.focus(),
   };

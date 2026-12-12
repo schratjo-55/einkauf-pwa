@@ -609,6 +609,58 @@ const actions = {
     ui.openBulkImportSheet(store.getState(), viewState);
   },
 
+  onResetBaseCatalogToDefault() {
+    const res = store.resetBaseCatalogToDefault();
+    if (!res) return;
+    resetSelectionPickMode();
+    syncCatalogScopeFallback();
+    renderApp();
+    ui.showSnackbar(`Grundkatalog auf Standard zurückgesetzt (${res.count} Artikel)`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => {
+        store.restoreCatalogSnapshot(res.snapshot);
+        syncCatalogScopeFallback();
+        renderApp();
+      },
+    });
+  },
+
+  onClearBaseCatalog() {
+    const res = store.clearBaseCatalog();
+    if (!res) return;
+    resetSelectionPickMode();
+    syncCatalogScopeFallback();
+    renderApp();
+    ui.showSnackbar('Grundkatalog komplett geleert', {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => {
+        store.restoreCatalogSnapshot(res.snapshot);
+        syncCatalogScopeFallback();
+        renderApp();
+      },
+    });
+  },
+
+  async onFactoryResetApp() {
+    photoViewer?.close();
+    try {
+      await store.factoryResetApp();
+      resetSelectionPickMode();
+      viewState.activeTab = 'list';
+      viewState.searchQuery = '';
+      viewState.catalogCategory = 'all';
+      viewState.suggestionsOpen = false;
+      syncCatalogScopeFallback();
+      await syncPhotoCounts();
+      ui.showSnackbar('App auf Werkseinstellungen zurückgesetzt', { durationMs: 3200 });
+    } catch (err) {
+      console.error('Werkseinstellungen fehlgeschlagen:', err);
+      ui.showSnackbar('Zurücksetzen fehlgeschlagen.', { durationMs: 3600 });
+    }
+  },
+
   onExportBackup() {
     try {
       const { filename, json } = store.exportBackupJson();

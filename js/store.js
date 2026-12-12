@@ -160,11 +160,87 @@ function normalizeSelectionIds(rawIds) {
   return { ids, changed };
 }
 
+/**
+ * Kuratierter österreichischer Standard-Grundkatalog (43 Alltagsartikel über alle Produkt-Kategorien).
+ * Wird bei Neuinstallation, „Grundkatalog auf Standard zurücksetzen“ und Werkseinstellungen geladen.
+ */
+export const DEFAULT_BASE_CATALOG_SEED = Object.freeze([
+  // Obst & Gemüse
+  Object.freeze({ name: 'Paradeiser', category: 'produce', defaultQty: 500, unit: 'g' }),
+  Object.freeze({ name: 'Erdäpfel', category: 'produce', defaultQty: 1, unit: 'kg' }),
+  Object.freeze({ name: 'Zwiebeln', category: 'produce', defaultQty: 1, unit: 'kg' }),
+  Object.freeze({ name: 'Karotten', category: 'produce', defaultQty: 500, unit: 'g' }),
+  Object.freeze({ name: 'Gurke', category: 'produce', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Paprika', category: 'produce', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Äpfel', category: 'produce', defaultQty: 1, unit: 'kg' }),
+  Object.freeze({ name: 'Bananen', category: 'produce', defaultQty: 1, unit: 'kg' }),
+  // Brot & Gebäck
+  Object.freeze({ name: 'Semmeln', category: 'bakery', defaultQty: 4, unit: '' }),
+  Object.freeze({ name: 'Schwarzbrot', category: 'bakery', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Toastbrot', category: 'bakery', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Kornspitz', category: 'bakery', defaultQty: 2, unit: '' }),
+  // Kühlregal & Milch
+  Object.freeze({ name: 'Vollmilch', category: 'dairy', defaultQty: 1, unit: 'l' }),
+  Object.freeze({ name: 'Teebutter', category: 'dairy', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Eier', category: 'dairy', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Topfen', category: 'dairy', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Sauerrahm', category: 'dairy', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Schlagobers', category: 'dairy', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Bergkäse', category: 'dairy', defaultQty: 20, unit: 'dag' }),
+  Object.freeze({ name: 'Naturjoghurt', category: 'dairy', defaultQty: 1, unit: '' }),
+  // Fleisch/Wurst/Fisch
+  Object.freeze({ name: 'Extrawurst', category: 'meat_fish', defaultQty: 15, unit: 'dag' }),
+  Object.freeze({ name: 'Beinschinken', category: 'meat_fish', defaultQty: 15, unit: 'dag' }),
+  Object.freeze({ name: 'Faschiertes', category: 'meat_fish', defaultQty: 500, unit: 'g' }),
+  Object.freeze({ name: 'Hühnerbrust', category: 'meat_fish', defaultQty: 500, unit: 'g' }),
+  // Tiefkühl
+  Object.freeze({ name: 'TK-Spinat', category: 'frozen', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'TK-Erbsen', category: 'frozen', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Pommes', category: 'frozen', defaultQty: 1, unit: 'Pkg.' }),
+  // Trockensortiment & Backen
+  Object.freeze({ name: 'Mehl glatt', category: 'dry_baking', defaultQty: 1, unit: 'kg' }),
+  Object.freeze({ name: 'Zucker', category: 'dry_baking', defaultQty: 1, unit: 'kg' }),
+  Object.freeze({ name: 'Nudeln', category: 'dry_baking', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Reis', category: 'dry_baking', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Kaffee', category: 'dry_baking', defaultQty: 1, unit: 'Pkg.' }),
+  // Konserven/Öle/Gewürze
+  Object.freeze({ name: 'Olivenöl', category: 'canned_oils_spices', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Kürbiskernöl', category: 'canned_oils_spices', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Essig', category: 'canned_oils_spices', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Salz', category: 'canned_oils_spices', defaultQty: 1, unit: '' }),
+  // Getränke
+  Object.freeze({ name: 'Mineralwasser', category: 'beverages', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Apfelsaft', category: 'beverages', defaultQty: 1, unit: 'l' }),
+  // Drogerie & Haushalt
+  Object.freeze({ name: 'Klopapier', category: 'drugstore_household', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Küchenrolle', category: 'drugstore_household', defaultQty: 1, unit: 'Pkg.' }),
+  Object.freeze({ name: 'Spülmittel', category: 'drugstore_household', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Waschmittel', category: 'drugstore_household', defaultQty: 1, unit: '' }),
+  Object.freeze({ name: 'Zahnpasta', category: 'drugstore_household', defaultQty: 1, unit: '' }),
+]);
+
+export function createSeedBaseCatalog() {
+  const now = Date.now();
+  return DEFAULT_BASE_CATALOG_SEED.map((seed) => {
+    const unit = normalizeUnit(seed.unit);
+    return {
+      id: createId('base'),
+      name: seed.name,
+      category: seed.category,
+      defaultQty: sanitizeQty(seed.defaultQty, unit),
+      unit,
+      note: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+}
+
 export function createDefaultShops() {
   return [{ id: DEFAULT_SHOP_ID, name: DEFAULT_SHOP_NAME, selectionIds: [] }];
 }
 
-export function createDefaultState() {
+export function createDefaultState({ seedBaseCatalog = false } = {}) {
   const defaultClientId = createId('client');
   const now = Date.now();
   return {
@@ -181,7 +257,7 @@ export function createDefaultState() {
         createdAt: now,
       },
     ],
-    baseCatalog: [],
+    baseCatalog: seedBaseCatalog ? createSeedBaseCatalog() : [],
     clientCatalog: [],
     shoppingLists: {
       [defaultClientId]: [],
@@ -1061,6 +1137,31 @@ export function deleteScanPhotosForClient(clientId) {
   return op;
 }
 
+export function clearAllScanPhotos() {
+  if (!db) {
+    photoCountMap.clear();
+    return Promise.resolve();
+  }
+  const op = photoWriteQueue.then(
+    () =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
+        const store = tx.objectStore(STORE_SCAN_PHOTOS);
+        const req = store.clear();
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      })
+  ).then(() => {
+    photoCountMap.clear();
+    notify();
+  });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim vollständigen Löschen aller Foto-Zettel:', err);
+  });
+  return op;
+}
+
 function persistRoot() {
   if (!db || !state) return writeQueue;
   const snapshot = cloneDeep(state);
@@ -1130,7 +1231,7 @@ export async function init() {
       await idbPut(STORE_APP_STATE, KEY_ROOT, cloneDeep(state));
     }
   } else {
-    state = createDefaultState();
+    state = createDefaultState({ seedBaseCatalog: true });
     await idbPut(STORE_APP_STATE, KEY_ROOT, cloneDeep(state));
   }
 
@@ -1936,6 +2037,121 @@ export function removeItemFromClientSelection(clientId, itemOrId) {
   if (!result) return null;
   commit();
   return result;
+}
+
+// --- Daten zurücksetzen (v14: Grundkatalog-Resets & Werkseinstellungen) ---
+
+/**
+ * Entfernt verwaiste Overrides, selectionIds und Einkaufslisten-Katalogreferenzen,
+ * ohne laufende Einkaufslisten-Einträge oder rein klientenspezifische Artikel zu löschen.
+ */
+function pruneOrphanedCatalogRefs(appState) {
+  const validBaseIds = new Set((appState.baseCatalog || []).map((b) => b.id));
+
+  // Verwaiste Overrides entfernen; rein klientenspezifische Artikel (baseRefId === null) erhalten
+  appState.clientCatalog = (appState.clientCatalog || []).filter(
+    (entry) => !entry.baseRefId || validBaseIds.has(entry.baseRefId)
+  );
+
+  const validClientItemIds = new Set(appState.clientCatalog.map((entry) => entry.id));
+  const validCatalogIds = new Set([...validBaseIds, ...validClientItemIds]);
+
+  for (const client of appState.clients || []) {
+    if (Array.isArray(client.selectionIds)) {
+      client.selectionIds = client.selectionIds.filter((id) => validCatalogIds.has(id));
+    }
+    for (const shop of client.shops || []) {
+      if (Array.isArray(shop.selectionIds)) {
+        shop.selectionIds = shop.selectionIds.filter((id) => validCatalogIds.has(id));
+      }
+    }
+  }
+
+  for (const list of Object.values(appState.shoppingLists || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (entry.catalogRef) {
+        const hasValidBase =
+          Boolean(entry.catalogRef.baseId) && validBaseIds.has(entry.catalogRef.baseId);
+        const hasValidClient =
+          Boolean(entry.catalogRef.clientItemId) &&
+          validClientItemIds.has(entry.catalogRef.clientItemId);
+        if (!hasValidBase && !hasValidClient) {
+          entry.catalogRef = null;
+        } else {
+          entry.catalogRef = {
+            baseId: hasValidBase ? entry.catalogRef.baseId : null,
+            clientItemId: hasValidClient ? entry.catalogRef.clientItemId : null,
+          };
+        }
+      }
+      if ('catalogItemId' in entry && entry.catalogItemId !== null) {
+        if (!validCatalogIds.has(entry.catalogItemId)) {
+          entry.catalogItemId = null;
+        }
+      }
+    }
+  }
+}
+
+export function applyResetBaseCatalogToDefault(appState) {
+  if (!appState) return null;
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    clients: cloneDeep(appState.clients || []),
+  };
+  appState.baseCatalog = createSeedBaseCatalog();
+  pruneOrphanedCatalogRefs(appState);
+  return {
+    count: appState.baseCatalog.length,
+    snapshot,
+  };
+}
+
+export function resetBaseCatalogToDefault() {
+  const result = applyResetBaseCatalogToDefault(state);
+  if (!result) return null;
+  commit();
+  return result;
+}
+
+export function applyClearBaseCatalog(appState) {
+  if (!appState) return null;
+  const previousCount = Array.isArray(appState.baseCatalog) ? appState.baseCatalog.length : 0;
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    clients: cloneDeep(appState.clients || []),
+  };
+  appState.baseCatalog = [];
+  pruneOrphanedCatalogRefs(appState);
+  return {
+    previousCount,
+    snapshot,
+  };
+}
+
+export function clearBaseCatalog() {
+  const result = applyClearBaseCatalog(state);
+  if (!result) return null;
+  commit();
+  return result;
+}
+
+export function applyFactoryReset() {
+  return createDefaultState({ seedBaseCatalog: true });
+}
+
+export async function factoryResetApp() {
+  await clearAllScanPhotos();
+  state = applyFactoryReset();
+  await persistRoot();
+  await refreshStorageInfo();
+  notify();
+  return state;
 }
 
 export function upsertClientOverride(
