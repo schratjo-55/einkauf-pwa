@@ -378,9 +378,16 @@ select:focus-visible {
 
 .empty-state-actions {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 240px;
+  margin: 0 auto;
+}
+
+.empty-state-actions .btn {
+  width: 100%;
+  min-height: 44px;
 }
 
 /* --- Category Sections --- */

@@ -6,7 +6,7 @@
  * - Kontrollierte Update-Aktivierung über SKIP_WAITING-Message
  */
 
-const CACHE_NAME = 'einkaufsapp-shell-v12';
+const CACHE_NAME = 'einkaufsapp-shell-v13';
 
 const APP_SHELL_URLS = [
   './',

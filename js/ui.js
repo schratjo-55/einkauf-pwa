@@ -1559,7 +1559,13 @@ export function createUI(actions) {
       const toCatalogBtn = el('button', 'btn btn-secondary', 'Zur Auswahlliste');
       toCatalogBtn.type = 'button';
       toCatalogBtn.addEventListener('click', () => actions.onSwitchTab('catalog'));
-      actWrap.appendChild(toCatalogBtn);
+
+      const bulkImportBtn = el('button', 'btn btn-secondary');
+      bulkImportBtn.type = 'button';
+      bulkImportBtn.append(ICONS.clipboard(), el('span', '', 'Bulk-Liste importieren'));
+      bulkImportBtn.addEventListener('click', () => actions.onOpenBulkImportSheet());
+
+      actWrap.append(toCatalogBtn, bulkImportBtn);
       empty.appendChild(actWrap);
       frag.appendChild(empty);
 
@@ -3809,7 +3815,7 @@ export function createUI(actions) {
       const bulkBtn = el('button', 'btn btn-secondary btn-block', 'Bulk-Text-Import');
       bulkBtn.type = 'button';
       bulkBtn.addEventListener('click', () => {
-        openBulkImportSheet(state, viewState);
+        actions.onOpenBulkImportSheet();
       });
       dataActions.appendChild(bulkBtn);
 
@@ -3836,7 +3842,7 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v12)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v13)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -3844,8 +3850,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v12`
-          : `Speicher: ${persistLabel} · v12`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v13`
+          : `Speicher: ${persistLabel} · v13`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

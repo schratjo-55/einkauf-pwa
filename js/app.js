@@ -605,6 +605,10 @@ const actions = {
     ui.openMenuSheet(store.getState(), info, viewState);
   },
 
+  onOpenBulkImportSheet() {
+    ui.openBulkImportSheet(store.getState(), viewState);
+  },
+
   onExportBackup() {
     try {
       const { filename, json } = store.exportBackupJson();
