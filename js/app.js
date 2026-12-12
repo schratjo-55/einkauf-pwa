@@ -4,7 +4,11 @@
  */
 
 import * as store from './store.js';
-import { createUI } from './ui.js';
+import {
+  createUI,
+  createWakeLockController,
+  createOverlayHistoryController,
+} from './ui.js';
 import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import { normalizeItemName } from './categories.js';
 
@@ -17,6 +21,7 @@ const viewState = {
   selectionPickTarget: null, // 'shop' | 'client' | null
   suggestionsOpen: false,
   photoCountsByKey: {},
+  wakeLockSupported: false,
 };
 
 async function syncPhotoCounts() {
@@ -34,6 +39,8 @@ let photoFileInput = null;
 let backupFileInput = null;
 let catalogSearchTimer = null;
 let lastPersistErrorToastAt = 0;
+let wakeLockController = null;
+let overlayHistory = null;
 
 function cancelCatalogSearchDebounce() {
   if (catalogSearchTimer) {
@@ -47,6 +54,7 @@ function resetSelectionPickMode() {
   store.exitSelectionPickState(viewState, store.getActiveShop()?.id, {
     keepTargetScope: false,
   });
+  overlayHistory?.sync();
 }
 
 function syncCatalogScopeFallback() {
@@ -150,30 +158,11 @@ const actions = {
       return;
     }
 
-    // Tab Einkaufsliste: Exakten Katalog-Treffer nutzen (inkl. Klienten-Override & Einheit) oder neu anlegen
-    const merged = store.getMergedCatalog();
-    const normQ = normalizeItemName(query);
-    const exact = merged.find((m) => normalizeItemName(m.name) === normQ);
+    // Tab Einkaufsliste: Mengen/Einheiten/Notizen parsen, nur über sauberen Namen im Katalog matchen/lernen
+    const payload = store.resolveQuickSubmitPayload(query, store.getMergedCatalog());
+    if (!payload) return;
 
-    let res;
-    if (exact) {
-      res = store.addListItem({
-        name: exact.name,
-        qty: exact.defaultQty || 1,
-        unit: exact.unit || '',
-        note: exact.note,
-        category: exact.category,
-        catalogRef: { baseId: exact.baseId, clientItemId: exact.clientItemId },
-      });
-    } else {
-      res = store.addListItem({
-        name: query,
-        qty: 1,
-        unit: '',
-        note: '',
-        alsoSaveToCatalog: 'base',
-      });
-    }
+    const res = store.addListItem(payload);
 
     viewState.searchQuery = '';
     viewState.suggestionsOpen = false;
@@ -228,6 +217,7 @@ const actions = {
 
   onEnterSelectionPickMode(target) {
     store.enterSelectionPickState(viewState, target, store.getActiveShop()?.id);
+    overlayHistory?.sync();
     renderApp();
   },
 
@@ -235,7 +225,22 @@ const actions = {
     store.exitSelectionPickState(viewState, store.getActiveShop()?.id, {
       keepTargetScope: true,
     });
+    overlayHistory?.sync();
     renderApp();
+  },
+
+  onToggleWakeLock() {
+    const current = store.getState()?.settings?.wakeLockEnabled !== false;
+    const next = !current;
+    store.updateSettings({ wakeLockEnabled: next });
+    wakeLockController?.sync();
+    ui.showSnackbar(next ? 'Display bleibt an' : 'Display-Wachhalten aus', {
+      durationMs: 2000,
+    });
+  },
+
+  onOverlayStateChange() {
+    overlayHistory?.sync();
   },
 
   onTogglePickSelectionItem(catalogItem) {
@@ -934,6 +939,11 @@ function initViewportSync() {
 
 async function bootstrap() {
   initViewportSync();
+  wakeLockController = createWakeLockController({
+    isEnabled: () => store.getState()?.settings?.wakeLockEnabled !== false,
+  });
+  viewState.wakeLockSupported = wakeLockController.supported;
+
   ui = createUI(actions);
   photoFileInput = document.getElementById('photo-file-input');
   backupFileInput = document.getElementById('backup-file-input');
@@ -944,6 +954,12 @@ async function bootstrap() {
     },
     onRequestAddPhoto() {
       triggerPhotoPicker();
+    },
+    onOpen() {
+      overlayHistory?.sync();
+    },
+    onClose() {
+      overlayHistory?.sync();
     },
     async onDeletePhoto(photoId) {
       const client = store.getActiveClient();
@@ -962,6 +978,16 @@ async function bootstrap() {
       }
       ui.showSnackbar('Foto gelöscht', { durationMs: 2200 });
     },
+  });
+
+  overlayHistory = createOverlayHistoryController({
+    win: window,
+    isPhotoViewerOpen: () => Boolean(photoViewer?.isOpen?.()),
+    closePhotoViewer: () => photoViewer?.close?.(),
+    isSheetOpen: () => Boolean(ui?.isSheetOpen?.()),
+    closeSheet: () => ui?.closeSheet?.(),
+    isPickModeOpen: () => Boolean(viewState.selectionPickMode),
+    closePickMode: () => actions.onExitSelectionPickMode(),
   });
 
   if (photoFileInput) {
@@ -1006,6 +1032,16 @@ async function bootstrap() {
     await store.init();
     syncCatalogScopeFallback();
     await syncPhotoCounts();
+    wakeLockController?.sync();
+    if (wakeLockController?.supported) {
+      document.addEventListener(
+        'pointerdown',
+        () => {
+          wakeLockController?.sync();
+        },
+        { once: true, passive: true }
+      );
+    }
   } catch (err) {
     console.error('Initialisierung fehlgeschlagen:', err);
     ui.showSnackbar('Lokale Datenbank konnte nicht geladen werden.', {

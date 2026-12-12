@@ -3205,6 +3205,7 @@ export function addListItem(
     category,
     catalogRef = null,
     alsoSaveToCatalog = null,
+    catalogDefaults = null,
     shopId,
   },
   clientId = state?.activeClientId
@@ -3223,9 +3224,9 @@ export function addListItem(
     const cli = addClientOnlyItem(clientId, {
       name: cleanName,
       category: resolvedCategory,
-      defaultQty: qty,
-      unit: cleanUnit,
-      note,
+      defaultQty: catalogDefaults ? catalogDefaults.defaultQty ?? 1 : qty,
+      unit: catalogDefaults ? catalogDefaults.unit ?? '' : cleanUnit,
+      note: catalogDefaults ? catalogDefaults.note ?? '' : note,
     });
     if (cli) {
       resolvedRef = { baseId: null, clientItemId: cli.id };
@@ -3235,9 +3236,9 @@ export function addListItem(
   // v10: Automatisch im Katalog & in der Auswahlliste dieses Klienten/Geschäfts lernen
   const sel = ensureItemInSelection(state, clientId, targetShopId, {
     name: cleanName,
-    qty,
-    unit: cleanUnit,
-    note,
+    qty: catalogDefaults ? catalogDefaults.defaultQty ?? 1 : qty,
+    unit: catalogDefaults ? catalogDefaults.unit ?? '' : cleanUnit,
+    note: catalogDefaults ? catalogDefaults.note ?? '' : note,
     category: resolvedCategory,
     catalogRef: resolvedRef,
   });
@@ -3822,63 +3823,120 @@ const LEADING_QTY_UNIT_RE =
 const LEADING_BARE_QTY_RE = /^(\d+)\s+(.+)$/;
 const TRAILING_NOTE_RE = /^(.+?)\s*\(([^()]+)\)\s*$/;
 
+export function parseQuickInputLine(rawLine) {
+  if (typeof rawLine !== 'string') return null;
+  let line = rawLine.trim();
+  if (!line) return null;
+
+  // Führende Aufzählungszeichen, Checkboxen & Nummerierungen entfernen
+  line = line
+    .replace(/^(?:\[\s*[xX✓✔]?\s*\]\s*|[-–—*•●▪◦‣]+\s*|\d+[.)]\s+)+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!line) return null;
+
+  // Optionale Notiz in Klammern am Zeilenende extrahieren: "Milch (laktosefrei)"
+  let note = '';
+  let hasExplicitNote = false;
+  const noteMatch = line.match(TRAILING_NOTE_RE);
+  if (noteMatch) {
+    line = noteMatch[1].trim();
+    note = noteMatch[2].trim();
+    hasExplicitNote = note.length > 0;
+  }
+  if (!line) return null;
+
+  // Optionale führende Menge + Einheit erkennen (z. B. "250 g Faschiertes", "2x Milch", "3 Semmeln")
+  let qty = 1;
+  let unit = '';
+  let name = line;
+  let hasExplicitQty = false;
+  let hasExplicitUnit = false;
+
+  const qtyUnitMatch = line.match(LEADING_QTY_UNIT_RE);
+  if (qtyUnitMatch) {
+    const parsedNum = parseDecimalQty(qtyUnitMatch[1]);
+    const rawUnit = qtyUnitMatch[3] || '';
+    const rest = qtyUnitMatch[4].trim();
+    if (parsedNum !== null && rest) {
+      qty = parsedNum;
+      unit = normalizeUnit(rawUnit);
+      name = rest;
+      hasExplicitQty = true;
+      hasExplicitUnit = Boolean(rawUnit);
+    }
+  } else {
+    const bareQtyMatch = line.match(LEADING_BARE_QTY_RE);
+    if (bareQtyMatch) {
+      const parsedNum = parseDecimalQty(bareQtyMatch[1]);
+      const rest = bareQtyMatch[2].trim();
+      if (parsedNum !== null && rest && !/^(%|\.)/.test(rest)) {
+        qty = parsedNum;
+        name = rest;
+        hasExplicitQty = true;
+      }
+    }
+  }
+
+  name = name.replace(/\s+/g, ' ').trim();
+  if (!name) return null;
+
+  return {
+    name,
+    qty,
+    unit,
+    note,
+    hasExplicitQty,
+    hasExplicitUnit,
+    hasExplicitNote,
+  };
+}
+
+export function resolveQuickSubmitPayload(rawValue, mergedCatalog = []) {
+  const parsed = parseQuickInputLine(rawValue);
+  if (!parsed) return null;
+
+  const normName = normalizeItemName(parsed.name);
+  const exact = Array.isArray(mergedCatalog)
+    ? mergedCatalog.find((m) => normalizeItemName(m.name) === normName)
+    : null;
+
+  if (exact) {
+    return {
+      name: exact.name,
+      qty: parsed.hasExplicitQty ? parsed.qty : exact.defaultQty || 1,
+      unit: parsed.hasExplicitUnit ? parsed.unit : exact.unit || '',
+      note: parsed.hasExplicitNote ? parsed.note : exact.note || '',
+      category: exact.category,
+      catalogRef: { baseId: exact.baseId, clientItemId: exact.clientItemId },
+    };
+  }
+
+  return {
+    name: parsed.name,
+    qty: parsed.qty,
+    unit: parsed.unit,
+    note: parsed.note,
+    alsoSaveToCatalog: 'base',
+    catalogDefaults: { defaultQty: 1, unit: '', note: '' },
+  };
+}
+
 export function parseBulkTextLines(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return [];
   const lines = rawText.split(/\r?\n/);
   const parsed = [];
 
   for (const rawLine of lines) {
-    let line = rawLine.trim();
-    if (!line) continue;
-
-    // Führende Aufzählungszeichen, Checkboxen & Nummerierungen entfernen
-    line = line
-      .replace(/^(?:\[\s*[xX✓✔]?\s*\]\s*|[-–—*•●▪◦‣]+\s*|\d+[.)]\s+)+/, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (!line) continue;
-
-    // Optionale Notiz in Klammern am Zeilenende extrahieren: "Milch (laktosefrei)"
-    let note = '';
-    const noteMatch = line.match(TRAILING_NOTE_RE);
-    if (noteMatch) {
-      line = noteMatch[1].trim();
-      note = noteMatch[2].trim();
-    }
-    if (!line) continue;
-
-    // Optionale führende Menge + Einheit erkennen (z. B. "250 g Faschiertes", "2x Milch", "3 Semmeln")
-    let qty = 1;
-    let unit = '';
-    let name = line;
-
-    const qtyUnitMatch = line.match(LEADING_QTY_UNIT_RE);
-    if (qtyUnitMatch) {
-      const parsedNum = parseDecimalQty(qtyUnitMatch[1]);
-      const rawUnit = qtyUnitMatch[3] || '';
-      const rest = qtyUnitMatch[4].trim();
-      if (parsedNum !== null && rest) {
-        qty = parsedNum;
-        unit = normalizeUnit(rawUnit);
-        name = rest;
-      }
-    } else {
-      const bareQtyMatch = line.match(LEADING_BARE_QTY_RE);
-      if (bareQtyMatch) {
-        const parsedNum = parseDecimalQty(bareQtyMatch[1]);
-        const rest = bareQtyMatch[2].trim();
-        if (parsedNum !== null && rest && !/^(%|\.)/.test(rest)) {
-          qty = parsedNum;
-          name = rest;
-        }
-      }
-    }
-
-    name = name.replace(/\s+/g, ' ').trim();
-    if (!name) continue;
-
-    parsed.push({ name, qty, unit, note });
+    const entry = parseQuickInputLine(rawLine);
+    if (!entry) continue;
+    parsed.push({
+      name: entry.name,
+      qty: entry.qty,
+      unit: entry.unit,
+      note: entry.note,
+    });
   }
 
   return parsed;

@@ -396,11 +396,216 @@ function createQtyUnitEditor({ initialQty = 1, initialUnit = '', label = 'Menge 
   };
 }
 
+/**
+ * Screen-Wake-Lock-Controller (v17):
+ * - Nur aktiv, wenn 'wakeLock' in navigator verfügbar ist.
+ * - Koppelt an isEnabled() (state.settings.wakeLockEnabled).
+ * - Erneuert automatisch bei document.visibilitychange -> 'visible'.
+ * - Fängt Browser-Ablehnungen (z. B. NotAllowedError / Energiesparmodus) still ab.
+ */
+export function createWakeLockController({
+  nav = typeof navigator !== 'undefined' ? navigator : null,
+  doc = typeof document !== 'undefined' ? document : null,
+  isEnabled = () => false,
+} = {}) {
+  const supported = Boolean(
+    nav &&
+      'wakeLock' in nav &&
+      nav.wakeLock &&
+      typeof nav.wakeLock.request === 'function'
+  );
+  let sentinel = null;
+  let requesting = false;
+  let destroyed = false;
+
+  async function acquire() {
+    if (!supported || destroyed || requesting || sentinel || !isEnabled()) {
+      return false;
+    }
+    if (doc && doc.visibilityState && doc.visibilityState !== 'visible') {
+      return false;
+    }
+    requesting = true;
+    try {
+      const next = await nav.wakeLock.request('screen');
+      if (destroyed || !isEnabled()) {
+        try {
+          await next?.release?.();
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+      sentinel = next;
+      sentinel?.addEventListener?.('release', () => {
+        if (sentinel === next) sentinel = null;
+      });
+      return true;
+    } catch {
+      sentinel = null;
+      return false;
+    } finally {
+      requesting = false;
+    }
+  }
+
+  async function release() {
+    const current = sentinel;
+    sentinel = null;
+    if (!current || typeof current.release !== 'function') return;
+    try {
+      await current.release();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function sync() {
+    if (!supported || destroyed) return false;
+    if (isEnabled()) {
+      return acquire();
+    }
+    await release();
+    return false;
+  }
+
+  function handleVisibilityChange() {
+    if (doc?.visibilityState === 'visible' && isEnabled()) {
+      acquire();
+    }
+  }
+
+  if (supported && doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
+  return {
+    supported,
+    sync,
+    acquire,
+    release,
+    isHeld: () => Boolean(sentinel),
+    destroy() {
+      destroyed = true;
+      if (supported && doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      return release();
+    },
+  };
+}
+
+/**
+ * Android-Zurück-Geste für Overlays (v17):
+ * - Legt maximal 1 History-Marker ({ appOverlay: true }) an.
+ * - Schließt bei popstate streng nach Priorität:
+ *   1. Foto-Viewer -> 2. Bottom-Sheet -> 3. selectionPickMode.
+ * - Reentrancy-Guard (pendingProgrammaticBacks / isProgrammaticBack) verhindert Endlosschleifen.
+ */
+export function createOverlayHistoryController({
+  win = typeof window !== 'undefined' ? window : null,
+  isPhotoViewerOpen = () => false,
+  closePhotoViewer = () => {},
+  isSheetOpen = () => false,
+  closeSheet = () => {},
+  isPickModeOpen = () => false,
+  closePickMode = () => {},
+} = {}) {
+  const supported = Boolean(
+    win &&
+      win.history &&
+      typeof win.history.pushState === 'function' &&
+      typeof win.history.back === 'function' &&
+      typeof win.addEventListener === 'function'
+  );
+
+  let markerActive = false;
+  let handlingPopState = false;
+  let pendingProgrammaticBacks = 0;
+
+  function hasAnyOverlay() {
+    return Boolean(isPhotoViewerOpen() || isSheetOpen() || isPickModeOpen());
+  }
+
+  function pushMarker() {
+    if (!supported || markerActive) return;
+    try {
+      win.history.pushState({ appOverlay: true }, '');
+      markerActive = true;
+    } catch {
+      // ignore
+    }
+  }
+
+  function sync() {
+    if (!supported || handlingPopState) return;
+    const openNow = hasAnyOverlay();
+    if (openNow && !markerActive) {
+      if (pendingProgrammaticBacks === 0) {
+        pushMarker();
+      }
+    } else if (!openNow && markerActive) {
+      markerActive = false;
+      pendingProgrammaticBacks += 1;
+      try {
+        win.history.back();
+      } catch {
+        pendingProgrammaticBacks = Math.max(0, pendingProgrammaticBacks - 1);
+      }
+    }
+  }
+
+  function handlePopState() {
+    if (pendingProgrammaticBacks > 0) {
+      pendingProgrammaticBacks -= 1;
+      if (hasAnyOverlay() && !markerActive) {
+        pushMarker();
+      }
+      return;
+    }
+
+    markerActive = false;
+    handlingPopState = true;
+    try {
+      if (isPhotoViewerOpen()) {
+        closePhotoViewer();
+      } else if (isSheetOpen()) {
+        closeSheet();
+      } else if (isPickModeOpen()) {
+        closePickMode();
+      }
+    } finally {
+      handlingPopState = false;
+    }
+
+    if (hasAnyOverlay()) {
+      pushMarker();
+    }
+  }
+
+  if (supported) {
+    win.addEventListener('popstate', handlePopState);
+  }
+
+  return {
+    supported,
+    sync,
+    isMarkerActive: () => markerActive,
+    isProgrammaticBack: () => pendingProgrammaticBacks > 0,
+    destroy() {
+      if (supported && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('popstate', handlePopState);
+      }
+    },
+  };
+}
+
 export function createUI(actions) {
   const dom = {
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
+    wakeLockBtn: document.getElementById('wake-lock-btn'),
     menuBtn: document.getElementById('menu-btn'),
     shopBar: document.getElementById('shop-bar'),
     updateBanner: document.getElementById('update-banner'),
@@ -436,6 +641,7 @@ export function createUI(actions) {
   // --- Persistente Event-Listener ---
 
   dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientsSheet());
+  dom.wakeLockBtn?.addEventListener('click', () => actions.onToggleWakeLock?.());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
 
@@ -573,6 +779,7 @@ export function createUI(actions) {
         // ignore
       }
     }
+    actions.onOverlayStateChange?.();
   }
 
   function openSheet(title, buildBody, options = {}) {
@@ -622,6 +829,9 @@ export function createUI(actions) {
       } catch {
         // ignore
       }
+    }
+    if (wasHidden) {
+      actions.onOverlayStateChange?.();
     }
   }
 
@@ -1113,6 +1323,24 @@ export function createUI(actions) {
       dom.headerClientName.textContent = activeClient.name;
     }
 
+    if (dom.wakeLockBtn) {
+      const supported = Boolean(viewState.wakeLockSupported);
+      dom.wakeLockBtn.hidden = !supported;
+      if (supported) {
+        const enabled = state.settings?.wakeLockEnabled !== false;
+        dom.wakeLockBtn.classList.toggle('is-active', enabled);
+        dom.wakeLockBtn.setAttribute('aria-pressed', String(enabled));
+        dom.wakeLockBtn.setAttribute(
+          'aria-label',
+          enabled ? 'Bildschirm wach halten: aktiv' : 'Bildschirm wach halten: aus'
+        );
+        dom.wakeLockBtn.setAttribute(
+          'title',
+          enabled ? 'Display bleibt an (tippen zum Deaktivieren)' : 'Display wach halten'
+        );
+      }
+    }
+
     const activeShop = getActiveShop(state.activeClientId);
     const listBadgeCount = computeShopBadgeCount(
       state,
@@ -1533,7 +1761,12 @@ export function createUI(actions) {
       frag.appendChild(chip);
     }
 
-    function buildCompleteShoppingSection({ openCount, doneCount, outOfStockCount }) {
+    function buildCompleteShoppingSection({
+      openCount,
+      doneCount,
+      outOfStockCount,
+      showBulkShortcut = false,
+    }) {
       const btnState = getCompleteShoppingButtonState({
         openCount,
         doneCount,
@@ -1593,6 +1826,15 @@ export function createUI(actions) {
       });
 
       wrap.appendChild(btn);
+
+      if (showBulkShortcut) {
+        const bulkBtn = el('button', 'btn btn-secondary btn-block shopping-bulk-btn');
+        bulkBtn.type = 'button';
+        bulkBtn.append(ICONS.clipboard(), el('span', '', '+ Liste einfügen (Bulk)'));
+        bulkBtn.addEventListener('click', () => actions.onOpenBulkImportSheet());
+        wrap.appendChild(bulkBtn);
+      }
+
       return wrap;
     }
 
@@ -1751,6 +1993,7 @@ export function createUI(actions) {
       openCount: openItems.length,
       doneCount: doneItems.length,
       outOfStockCount: outOfStockItems.length,
+      showBulkShortcut: true,
     });
     if (completeSection) {
       frag.appendChild(completeSection);
@@ -4063,6 +4306,53 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Menü-Sheet (kompakt & scrollfrei auf 360×780) ---
 
+  function openQuickHelpSheet() {
+    const tips = [
+      {
+        title: 'Wischen nach rechts (Einkaufsliste)',
+        desc: 'Artikel als erledigt abhaken oder wieder auf offen setzen.',
+      },
+      {
+        title: 'Wischen nach links',
+        desc: 'In der Einkaufsliste als „Ausverkauft“ markieren; in einer Geschäfts- oder Klienten-Auswahlliste nur dort entfernen (Gesamtkatalog bleibt).',
+      },
+      {
+        title: 'Gedrückt halten auf Chips',
+        desc: 'Geschäfts- und Kategorie-Chips per Long-Press horizontal umsortieren.',
+      },
+      {
+        title: '⋮⋮-Griff ziehen',
+        desc: 'Laufweg pro Geschäft sowie Klienten- und Geschäfts-Reihenfolge vertikal sortieren.',
+      },
+      {
+        title: 'Foto-Zettel abstreichen',
+        desc: 'Im Modus „Durchstreichen“ tippen für eine rote Linie, mittig verschieben, an den Enden die Länge anpassen, kurz antippen zum Entfernen.',
+      },
+      {
+        title: 'Schnelleingabe mit Mengen & Notizen',
+        desc: 'Z. B. „250 g Faschiertes“ oder „2x Milch (laktosefrei)“ eintippen — der Grundkatalog bleibt sauber.',
+      },
+    ];
+
+    openSheet('Kurzhilfe & Gesten', (body, close) => {
+      const list = el('div', 'help-gesture-list');
+      for (const tip of tips) {
+        const item = el('div', 'help-gesture-item');
+        item.append(
+          el('strong', 'help-gesture-title', tip.title),
+          el('span', 'help-gesture-desc', tip.desc)
+        );
+        list.appendChild(item);
+      }
+      body.appendChild(list);
+
+      const okBtn = el('button', 'btn btn-primary btn-block', 'Verstanden');
+      okBtn.type = 'button';
+      okBtn.addEventListener('click', close);
+      body.appendChild(okBtn);
+    });
+  }
+
   function openMenuSheet(state, storageInfo, viewState = {}) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
@@ -4136,18 +4426,31 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
+      const footerActionsRow = el('div', 'sheet-actions-row menu-footer-actions');
+      const helpTriggerBtn = el(
+        'button',
+        'btn btn-secondary menu-reset-trigger',
+        'Kurzhilfe'
+      );
+      helpTriggerBtn.type = 'button';
+      helpTriggerBtn.addEventListener('click', () => {
+        openQuickHelpSheet();
+      });
+
       const resetTriggerBtn = el(
         'button',
-        'btn btn-secondary btn-block menu-reset-trigger',
+        'btn btn-secondary menu-reset-trigger',
         'Zurücksetzen…'
       );
       resetTriggerBtn.type = 'button';
       resetTriggerBtn.addEventListener('click', () => {
         openResetSheet(state);
       });
-      body.appendChild(resetTriggerBtn);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v16)
+      footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
+      body.appendChild(footerActionsRow);
+
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v17)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4155,8 +4458,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v16`
-          : `Speicher: ${persistLabel} · v16`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v17`
+          : `Speicher: ${persistLabel} · v17`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -4197,6 +4500,7 @@ export function createUI(actions) {
     showUpdateBanner,
     hideUpdateBanner,
     closeSheet,
+    isSheetOpen: () => !dom.sheetRoot.hidden,
     openClientsSheet,
     openShopsSheet,
     openCategoriesSheet,

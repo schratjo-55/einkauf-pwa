@@ -137,7 +137,8 @@ select:focus-visible {
   align-items: center;
   gap: 9px;
   min-height: 44px;
-  max-width: calc(100% - 60px);
+  min-width: 0;
+  max-width: 100%;
   padding: 6px 12px 6px 11px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
@@ -198,6 +199,12 @@ select:focus-visible {
 .icon-btn:active {
   background-color: var(--bg-surface);
   color: var(--text-primary);
+}
+
+.wake-lock-btn.is-active {
+  color: var(--accent-primary);
+  background-color: var(--accent-primary-tint);
+  border: 1px solid rgba(52, 211, 153, 0.42);
 }
 
 /* --- Shop Bar (Geschäfts-Listen unter dem Header) --- */
@@ -266,8 +273,9 @@ select:focus-visible {
 }
 
 .shop-add-btn {
-  width: 34px;
-  height: 34px;
+  position: relative;
+  width: 40px;
+  height: 40px;
   flex: 0 0 auto;
   border-radius: var(--radius-pill);
   background-color: var(--bg-surface);
@@ -276,6 +284,12 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.shop-add-btn::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
 }
 
 .shop-add-btn:active {
@@ -318,13 +332,20 @@ select:focus-visible {
 }
 
 .update-banner-close {
-  width: 30px;
-  height: 30px;
+  position: relative;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
+}
+
+.update-banner-close::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
 }
 
 /* --- Main Scroll Area --- */
@@ -688,14 +709,24 @@ select:focus-visible {
 }
 
 .qty-btn {
-  width: 32px;
-  height: 40px;
+  position: relative;
+  width: 34px;
+  height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 18px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.qty-btn::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: -5px;
+  right: -5px;
 }
 
 .qty-btn:disabled {
@@ -717,8 +748,10 @@ select:focus-visible {
 }
 
 .qty-value-btn {
+  position: relative;
+  z-index: 1;
   min-width: 32px;
-  height: 40px;
+  height: 44px;
   padding: 0 7px;
   display: inline-flex;
   align-items: center;
@@ -748,9 +781,18 @@ select:focus-visible {
 /* --- Direkter Abschluss-Button am unteren Ende der Einkaufsliste --- */
 
 .shopping-complete-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-top: 18px;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.shopping-bulk-btn {
+  min-height: 44px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
 }
 
 .shopping-complete-btn {
@@ -938,9 +980,16 @@ select:focus-visible {
 }
 
 .catalog-action-btn {
-  width: 38px;
+  position: relative;
+  width: 42px;
   height: 44px;
-  min-width: 38px;
+  min-width: 42px;
+}
+
+.catalog-action-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0 -1px;
 }
 
 .catalog-action-btn.is-in-selection {
@@ -1286,8 +1335,9 @@ select:focus-visible {
 }
 
 .input-inline-btn {
-  width: 34px;
-  height: 34px;
+  position: relative;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -1296,9 +1346,16 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
+.input-inline-btn::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+}
+
 .input-add-btn {
-  width: 34px;
-  height: 34px;
+  position: relative;
+  width: 40px;
+  height: 40px;
   border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
@@ -1306,6 +1363,12 @@ select:focus-visible {
   background-color: var(--accent-primary);
   color: #0b1410;
   flex-shrink: 0;
+}
+
+.input-add-btn::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
 }
 
 .camera-btn {
@@ -2575,10 +2638,17 @@ select:focus-visible {
 }
 
 .drag-handle.is-compact {
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
+  position: relative;
+  width: 30px;
+  min-width: 30px;
+  height: 36px;
   margin-left: -4px;
+}
+
+.drag-handle.is-compact::after {
+  content: "";
+  position: absolute;
+  inset: -4px -7px;
 }
 
 .drag-handle .icon {
@@ -2816,11 +2886,43 @@ select:focus-visible {
 
 /* --- Daten zurücksetzen Sheet & Menü-Trigger (v14) --- */
 
+.menu-footer-actions {
+  margin-top: 2px;
+}
+
 .menu-reset-trigger {
   min-height: 40px;
   padding: 6px 12px;
   font-size: 13.5px;
   color: var(--text-secondary);
+}
+
+.help-gesture-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.help-gesture-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.help-gesture-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.help-gesture-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
 }
 
 .reset-action-list {

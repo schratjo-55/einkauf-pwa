@@ -478,6 +478,7 @@ export function createPhotoViewer({
   onUpdateMarkers,
   onRequestAddPhoto,
   onDeletePhoto,
+  onOpen,
   onClose,
 }) {
   let openFlag = false;
@@ -1255,6 +1256,9 @@ export function createPhotoViewer({
     window.addEventListener('resize', handleResize);
     document.addEventListener('keydown', handleKeyDown);
     loadCurrentPhoto();
+    if (typeof onOpen === 'function') {
+      onOpen();
+    }
   }
 
   function setPhotos(nextPhotos, selectIndex = currentIndex) {

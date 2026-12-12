@@ -34,6 +34,21 @@
       <div class="header-actions">
         <button
           type="button"
+          id="wake-lock-btn"
+          class="icon-btn wake-lock-btn"
+          aria-label="Bildschirm wach halten"
+          aria-pressed="false"
+          title="Display wach halten"
+          hidden
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M12 2.5v2.2M12 19.3v2.2M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2.5 12h2.2M19.3 12h2.2M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
           id="menu-btn"
           class="icon-btn"
           aria-haspopup="dialog"
