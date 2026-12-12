@@ -33,6 +33,7 @@ import {
   mergeCatalogForClient,
   normalizeUnit,
   parseDecimalQty,
+  resolveBulkImportContext,
   searchCatalogWithFallback,
   searchMergedCatalog,
   stepQty,
@@ -199,6 +200,26 @@ const ICONS = {
           fill: 'none',
           stroke: 'currentColor',
           'stroke-width': '1.9',
+        },
+      ],
+      'icon icon-sm'
+    ),
+  clipboard: () =>
+    createSvgIcon(
+      [
+        {
+          d: 'M9 4h6a1 1 0 0 1 1 1v2H8V5a1 1 0 0 1 1-1z',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linejoin': 'round',
+        },
+        {
+          d: 'M8 6H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-2',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linejoin': 'round',
         },
       ],
       'icon icon-sm'
@@ -2596,127 +2617,202 @@ export function createUI(actions) {
     );
   }
 
-  // --- Bottom-Sheet: Bulk-Text-Import ---
+  // --- Bottom-Sheet: Kontextsensitiver Bulk-Text-Import ---
 
-  function openBulkImportSheet(state) {
-    const activeClient =
-      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    const activeShop = getActiveShop(state.activeClientId);
+  function openBulkImportSheet(state, viewState = {}) {
+    const ctx = resolveBulkImportContext(state, viewState);
+    const { activeClient, activeShop } = ctx;
 
-    openSheet('Bulk-Text-Import', (body, close) => {
-      let target = 'list'; // 'base' | 'client' | 'list'
+    openSheet(
+      'Bulk-Text-Import',
+      (body, close) => {
+        let target = ctx.defaultTarget;
 
-      const form = el('form', 'sheet-body');
-      form.style.padding = '0';
+        const form = el('form', 'sheet-sticky-form');
 
-      const targetField = el('div', 'form-field');
-      targetField.appendChild(el('span', 'form-label', 'Ziel'));
-      const seg = el('div', 'segmented');
-      const targetOptions = [
-        { id: 'base', label: 'Grundkatalog' },
-        { id: 'client', label: `Klient (${activeClient.name})` },
-        {
-          id: 'list',
-          label:
-            activeShop.id === DEFAULT_SHOP_ID
-              ? 'Einkaufsliste'
-              : `Liste (${activeShop.name})`,
-        },
-      ];
-      const segBtns = [];
-      const syncTarget = () => {
-        for (const o of segBtns) {
-          o.btn.className = 'segmented-btn';
-          if (o.id === target) o.btn.classList.add('is-active', 'is-primary');
+        // Kontext-Ziel-Steuerung (max. 2 eindeutige Optionen oder feste Ziel-Anzeige in Gesamt)
+        const targetField = el('div', 'form-field');
+        const targetContextHint = el('span', 'form-hint', '');
+
+        function makeTargetIcon(iconKey) {
+          if (iconKey === 'bag') return ICONS.bag();
+          if (iconKey === 'assign') return ICONS.assign();
+          return ICONS.grid();
         }
-        updatePreview();
-      };
-      for (const opt of targetOptions) {
-        const b = el('button', 'segmented-btn', opt.label);
-        b.type = 'button';
-        b.addEventListener('click', () => {
-          target = opt.id;
-          syncTarget();
+
+        const segBtns = [];
+        if (ctx.options.length === 1) {
+          const fixedBar = el('div', 'bulk-target-fixed');
+          fixedBar.append(
+            makeTargetIcon(ctx.options[0].icon),
+            el('span', '', ctx.options[0].contextLabel)
+          );
+          targetField.appendChild(fixedBar);
+        } else {
+          targetField.appendChild(el('span', 'form-label', 'Ziel'));
+          const seg = el('div', 'segmented');
+          for (const opt of ctx.options) {
+            const b = el('button', 'segmented-btn bulk-target-btn');
+            b.type = 'button';
+            b.append(
+              makeTargetIcon(opt.icon),
+              el('span', 'bulk-target-btn-label', opt.shortLabel)
+            );
+            b.addEventListener('click', () => {
+              target = opt.id;
+              syncTarget();
+            });
+            segBtns.push({ ...opt, btn: b });
+            seg.appendChild(b);
+          }
+          targetField.append(seg, targetContextHint);
+        }
+        form.appendChild(targetField);
+
+        // Label-Zeile mit 1-Tap „Einfügen“-Button aus der Zwischenablage
+        const textField = el('div', 'form-field');
+        const labelRow = el('div', 'bulk-label-row');
+        const textLabel = el('label', 'form-label', 'Artikel (ein Eintrag pro Zeile)');
+        textLabel.setAttribute('for', 'bulk-import-textarea');
+
+        const pasteBtn = el('button', 'bulk-paste-btn');
+        pasteBtn.type = 'button';
+        pasteBtn.append(ICONS.clipboard(), el('span', '', 'Einfügen'));
+        pasteBtn.setAttribute('aria-label', 'Aus Zwischenablage einfügen');
+        pasteBtn.addEventListener('click', async () => {
+          if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+            showSnackbar('Zwischenablage wird in diesem Browser nicht unterstützt.', {
+              durationMs: 2800,
+            });
+            return;
+          }
+          try {
+            const clipText = await navigator.clipboard.readText();
+            const trimmed = String(clipText ?? '').trim();
+            if (!trimmed) {
+              showSnackbar('Zwischenablage ist leer.', { durationMs: 2200 });
+              return;
+            }
+            if (textarea.value.trim().length > 0) {
+              textarea.value = `${textarea.value.replace(/\s+$/, '')}\n${trimmed}`;
+            } else {
+              textarea.value = trimmed;
+            }
+            updatePreview();
+            textarea.focus();
+          } catch {
+            showSnackbar('Zwischenablage-Zugriff verweigert – bitte manuell einfügen.', {
+              durationMs: 3200,
+            });
+          }
         });
-        segBtns.push({ ...opt, btn: b });
-        seg.appendChild(b);
-      }
-      targetField.appendChild(seg);
-      form.appendChild(targetField);
 
-      const textField = el('div', 'form-field');
-      textField.appendChild(el('label', 'form-label', 'Artikel (ein Eintrag pro Zeile)'));
-      const textarea = el('textarea', 'form-textarea');
-      textarea.placeholder =
-        '- Paradeiser\n- 2x Vollmilch (bio)\n• 250 g Faschiertes\n• Semmeln';
-      textarea.setAttribute('aria-label', 'Artikelliste zum Importieren');
-      textField.appendChild(textarea);
-      form.appendChild(textField);
+        labelRow.append(textLabel, pasteBtn);
+        textField.appendChild(labelRow);
 
-      const statsEl = el('div', 'bulk-stats', 'Noch keine Artikel eingegeben.');
-      const previewWrap = el('div', 'bulk-preview-list');
-      form.append(statsEl, previewWrap);
+        const textarea = el('textarea', 'form-textarea');
+        textarea.id = 'bulk-import-textarea';
+        textarea.placeholder =
+          '- Paradeiser\n- 2x Vollmilch (bio)\n• 250 g Faschiertes\n• Semmeln';
+        textarea.setAttribute('aria-label', 'Artikelliste zum Importieren');
+        textField.appendChild(textarea);
+        form.appendChild(textField);
 
-      const actionsWrap = el('div', 'sheet-actions');
-      const importBtn = el('button', 'btn btn-primary btn-block', 'Importieren');
-      importBtn.type = 'submit';
-      importBtn.disabled = true;
-      actionsWrap.appendChild(importBtn);
-      form.appendChild(actionsWrap);
+        const statsEl = el('div', 'bulk-stats', 'Noch keine Artikel eingegeben.');
+        const previewWrap = el('div', 'bulk-preview-list');
+        form.append(statsEl, previewWrap);
 
-      function updatePreview() {
-        const analysis = analyzeBulkImport(
-          textarea.value,
-          state,
-          target,
-          activeClient.id,
-          activeShop.id
-        );
-        previewWrap.replaceChildren();
+        const footer = el('div', 'sheet-sticky-footer');
+        const importBtn = el('button', 'btn btn-primary btn-block', 'Artikel eingeben');
+        importBtn.type = 'submit';
+        importBtn.disabled = true;
+        footer.appendChild(importBtn);
+        form.appendChild(footer);
 
-        if (analysis.newCount === 0 && analysis.existingCount === 0) {
-          statsEl.className = 'bulk-stats';
-          statsEl.textContent = 'Noch keine Artikel eingegeben.';
-          importBtn.disabled = true;
-          importBtn.textContent = 'Importieren';
-          return;
+        function syncTarget() {
+          for (const o of segBtns) {
+            o.btn.className = 'segmented-btn bulk-target-btn';
+            if (o.id === target) o.btn.classList.add('is-active', 'is-primary');
+          }
+          const activeMeta = ctx.metaById[target] || ctx.metaById.base_catalog;
+          targetContextHint.textContent =
+            target === 'base_catalog'
+              ? activeMeta.contextLabel
+              : `Ziel: ${activeMeta.contextLabel}`;
+          updatePreview();
         }
 
-        const newWord = analysis.newCount === 1 ? 'neuer Artikel wird' : 'neue Artikel werden';
-        statsEl.className = analysis.newCount > 0 ? 'bulk-stats has-new' : 'bulk-stats';
-        statsEl.textContent = `${analysis.newCount} ${newWord} importiert, ${analysis.existingCount} bereits vorhanden`;
-
-        for (const item of analysis.toImport.slice(0, 8)) {
-          const catShort = CATEGORY_MAP[item.category]?.shortLabel || 'Sonstiges';
-          const qtyPrefix = item.unit || item.qty !== 1 ? `${formatQty(item.qty, item.unit)} ` : '';
-          previewWrap.appendChild(
-            el('span', 'bulk-preview-chip', `${qtyPrefix}${item.name} · ${catShort}`)
+        function updatePreview() {
+          const analysis = analyzeBulkImport(
+            textarea.value,
+            state,
+            target,
+            activeClient.id,
+            activeShop.id
           );
+          const activeMeta = ctx.metaById[target] || ctx.metaById.base_catalog;
+          previewWrap.replaceChildren();
+
+          if (analysis.newCount === 0 && analysis.existingCount === 0) {
+            statsEl.className = 'bulk-stats';
+            statsEl.textContent = 'Noch keine Artikel eingegeben.';
+            importBtn.disabled = true;
+            importBtn.textContent = `Artikel eingeben`;
+            return;
+          }
+
+          statsEl.className = analysis.newCount > 0 ? 'bulk-stats has-new' : 'bulk-stats';
+          if (target === 'shop_selection' || target === 'client_selection') {
+            const detailParts = [];
+            if (analysis.reusedCatalogCount > 0) {
+              detailParts.push(`${analysis.reusedCatalogCount} aus Katalog`);
+            }
+            if (analysis.newCatalogCount > 0) {
+              detailParts.push(`${analysis.newCatalogCount} neu`);
+            }
+            const detailStr = detailParts.length > 0 ? ` (${detailParts.join(', ')})` : '';
+            statsEl.textContent = `${analysis.newCount} neu für Auswahlliste${detailStr}, ${analysis.existingCount} bereits vorhanden`;
+          } else {
+            const newWord = analysis.newCount === 1 ? 'neuer Artikel wird' : 'neue Artikel werden';
+            statsEl.textContent = `${analysis.newCount} ${newWord} importiert, ${analysis.existingCount} bereits vorhanden`;
+          }
+
+          for (const item of analysis.toImport.slice(0, 8)) {
+            const catShort = CATEGORY_MAP[item.category]?.shortLabel || 'Sonstiges';
+            const qtyPrefix =
+              target === 'shopping_list' && (item.unit || item.qty !== 1)
+                ? `${formatQty(item.qty, item.unit)} `
+                : '';
+            previewWrap.appendChild(
+              el('span', 'bulk-preview-chip', `${qtyPrefix}${item.name} · ${catShort}`)
+            );
+          }
+          if (analysis.toImport.length > 8) {
+            previewWrap.appendChild(
+              el('span', 'bulk-preview-chip', `+${analysis.toImport.length - 8} weitere`)
+            );
+          }
+
+          importBtn.disabled = analysis.newCount === 0;
+          importBtn.textContent =
+            analysis.newCount === 0
+              ? `Keine neuen Artikel für ${activeMeta.submitTarget}`
+              : `${analysis.newCount} Artikel → ${activeMeta.submitTarget}`;
         }
-        if (analysis.toImport.length > 8) {
-          previewWrap.appendChild(
-            el('span', 'bulk-preview-chip', `+${analysis.toImport.length - 8} weitere`)
-          );
-        }
 
-        importBtn.disabled = analysis.newCount === 0;
-        importBtn.textContent =
-          analysis.newCount === 1
-            ? '1 Artikel importieren'
-            : `${analysis.newCount} Artikel importieren`;
-      }
+        textarea.addEventListener('input', updatePreview);
+        syncTarget();
 
-      textarea.addEventListener('input', updatePreview);
-      syncTarget();
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          actions.onRunBulkImport(textarea.value, target);
+          close();
+        });
 
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        actions.onRunBulkImport(textarea.value, target);
-        close();
-      });
-
-      body.appendChild(form);
-    });
+        body.appendChild(form);
+      },
+      { stickyFooter: true }
+    );
   }
 
   // --- Bottom-Sheet: JSON-Backup Import-Bestätigung ---
@@ -2783,7 +2879,7 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Menü-Sheet (kompakt & scrollfrei auf 360×780) ---
 
-  function openMenuSheet(state, storageInfo) {
+  function openMenuSheet(state, storageInfo, viewState = {}) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
 
@@ -2823,7 +2919,7 @@ export function createUI(actions) {
       const bulkBtn = el('button', 'btn btn-secondary btn-block', 'Bulk-Text-Import');
       bulkBtn.type = 'button';
       bulkBtn.addEventListener('click', () => {
-        openBulkImportSheet(state);
+        openBulkImportSheet(state, viewState);
       });
       dataActions.appendChild(bulkBtn);
 
@@ -2850,7 +2946,7 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v7)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v8)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -2858,8 +2954,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v7`
-          : `Speicher: ${persistLabel} · v7`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v8`
+          : `Speicher: ${persistLabel} · v8`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

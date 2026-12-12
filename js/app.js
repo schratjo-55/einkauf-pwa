@@ -536,7 +536,7 @@ const actions = {
 
   async onOpenMenuSheet() {
     const info = await store.refreshStorageInfo();
-    ui.openMenuSheet(store.getState(), info);
+    ui.openMenuSheet(store.getState(), info, viewState);
   },
 
   onExportBackup() {
@@ -581,16 +581,27 @@ const actions = {
   },
 
   onRunBulkImport(rawText, target) {
-    const { importedCount, skippedCount } = store.importBulkEntries(rawText, target);
-    if (importedCount === 0) {
+    const res = store.importBulkEntries(rawText, target);
+    if (!res || res.importedCount === 0) {
       ui.showSnackbar('Keine neuen Artikel zum Importieren gefunden.', {
         durationMs: 2600,
       });
       return;
     }
-    const label = importedCount === 1 ? '1 Artikel importiert' : `${importedCount} Artikel importiert`;
-    const suffix = skippedCount > 0 ? ` (${skippedCount} übersprungen)` : '';
-    ui.showSnackbar(`${label}${suffix}`, { durationMs: 3000 });
+    const label =
+      res.importedCount === 1
+        ? '1 Artikel importiert'
+        : `${res.importedCount} Artikel importiert`;
+    const suffix = res.skippedCount > 0 ? ` (${res.skippedCount} übersprungen)` : '';
+    ui.showSnackbar(`${label}${suffix}`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => {
+        if (res.snapshot) {
+          store.restoreCatalogSnapshot(res.snapshot);
+        }
+      },
+    });
   },
 
   // Erweiterbarer Kamera-/Foto-Einstieg (M4 dockt hier optional „Mit KI auslesen“ an)

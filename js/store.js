@@ -6,6 +6,7 @@
 import {
   categorizeItem,
   compareDeAT,
+  detectCategory,
   isValidCategory,
   normalizeItemName,
 } from './categories.js';
@@ -2641,16 +2642,122 @@ function sameNameDeAT(a, b) {
   return compareDeAT(normalizeItemName(a), normalizeItemName(b)) === 0;
 }
 
+function normalizeBulkTarget(target) {
+  if (target === 'base' || target === 'base_catalog') return 'base_catalog';
+  if (target === 'list' || target === 'shopping_list') return 'shopping_list';
+  if (target === 'shop_selection') return 'shop_selection';
+  if (target === 'client_selection') return 'client_selection';
+  if (target === 'client') return 'legacy_client_catalog';
+  return 'shopping_list';
+}
+
+export function resolveBulkImportContext(appState = state, viewState = {}) {
+  const clients = appState?.clients || [];
+  const activeClient =
+    clients.find((c) => c.id === appState?.activeClientId) || clients[0] || {
+      id: 'client_default',
+      name: 'Privat',
+      shops: createDefaultShops(),
+      activeShopId: DEFAULT_SHOP_ID,
+    };
+  const shops =
+    Array.isArray(activeClient.shops) && activeClient.shops.length > 0
+      ? activeClient.shops
+      : createDefaultShops();
+  const activeShop =
+    shops.find((s) => s.id === activeClient.activeShopId) || shops[0];
+  const hasNamedShop = Boolean(activeShop && activeShop.id !== DEFAULT_SHOP_ID);
+
+  const activeTab = viewState?.activeTab || 'list';
+  let defaultTarget;
+  if (activeTab === 'list' || activeTab === 'shopping') {
+    defaultTarget = 'shopping_list';
+  } else {
+    const rawScope = viewState?.selectionPickMode
+      ? viewState?.selectionPickTarget
+      : viewState?.catalogScope;
+    const effectiveScope =
+      rawScope === 'shop' && !hasNamedShop ? 'client' : rawScope || 'all';
+    if (effectiveScope === 'shop') {
+      defaultTarget = 'shop_selection';
+    } else if (effectiveScope === 'client') {
+      defaultTarget = 'client_selection';
+    } else {
+      defaultTarget = 'base_catalog';
+    }
+  }
+
+  const metaById = {
+    shopping_list: {
+      id: 'shopping_list',
+      shortLabel: hasNamedShop
+        ? `Einkaufsliste: ${activeShop.name}`
+        : `Einkaufsliste: ${activeClient.name}`,
+      contextLabel: hasNamedShop
+        ? `Einkaufsliste · ${activeClient.name} / ${activeShop.name}`
+        : `Einkaufsliste · ${activeClient.name}`,
+      submitTarget: hasNamedShop
+        ? `Einkaufsliste „${activeShop.name}“`
+        : `Einkaufsliste „${activeClient.name}“`,
+      icon: 'bag',
+    },
+    shop_selection: {
+      id: 'shop_selection',
+      shortLabel: `Auswahlliste: ${activeShop.name}`,
+      contextLabel: `Auswahlliste · ${activeClient.name} / ${activeShop.name}`,
+      submitTarget: `Auswahlliste „${activeShop.name}“`,
+      icon: 'assign',
+    },
+    client_selection: {
+      id: 'client_selection',
+      shortLabel: `Auswahlliste: ${activeClient.name}`,
+      contextLabel: `Auswahlliste · ${activeClient.name}`,
+      submitTarget: `Auswahlliste „${activeClient.name}“`,
+      icon: 'assign',
+    },
+    base_catalog: {
+      id: 'base_catalog',
+      shortLabel: 'Gesamtkatalog',
+      contextLabel: 'Ziel: Gesamtkatalog (alle Klienten)',
+      submitTarget: 'Gesamtkatalog',
+      icon: 'grid',
+    },
+  };
+
+  const options =
+    defaultTarget === 'base_catalog'
+      ? [metaById.base_catalog]
+      : [metaById[defaultTarget], metaById.base_catalog];
+
+  return {
+    defaultTarget,
+    activeClient,
+    activeShop,
+    hasNamedShop,
+    options,
+    metaById,
+  };
+}
+
 export function analyzeBulkImport(
   rawText,
   appState = state,
-  target = 'list',
+  target = 'shopping_list',
   clientId = appState?.activeClientId,
   shopId
 ) {
+  const resolvedTarget = normalizeBulkTarget(target);
   const entries = parseBulkTextLines(rawText);
   if (!appState || entries.length === 0) {
-    return { toImport: [], duplicates: [], newCount: 0, existingCount: 0 };
+    return {
+      target: resolvedTarget,
+      toImport: [],
+      duplicates: [],
+      newCount: 0,
+      existingCount: 0,
+      reusedCatalogCount: 0,
+      newCatalogCount: 0,
+    };
   }
 
   const client =
@@ -2659,16 +2766,31 @@ export function analyzeBulkImport(
   const resolvedShopId =
     shopId || client?.activeShopId || client?.shops?.[0]?.id || DEFAULT_SHOP_ID;
 
+  const baseCatalog = appState.baseCatalog || [];
   const mergedCatalog = resolvedClientId
     ? mergeCatalogForClient(appState, resolvedClientId)
     : [];
 
   let existingNames = [];
-  if (target === 'base') {
-    existingNames = (appState.baseCatalog || []).map((b) => b.name);
-  } else if (target === 'client') {
+  if (resolvedTarget === 'base_catalog') {
+    existingNames = baseCatalog.map((b) => b.name);
+  } else if (resolvedTarget === 'legacy_client_catalog') {
     existingNames = mergedCatalog.map((m) => m.name);
+  } else if (resolvedTarget === 'shop_selection') {
+    const shopItems = filterCatalogByScope(
+      appState,
+      resolvedClientId,
+      resolvedShopId,
+      'shop'
+    );
+    existingNames = shopItems.map((m) => m.name);
+  } else if (resolvedTarget === 'client_selection') {
+    const directIds = new Set(Array.isArray(client?.selectionIds) ? client.selectionIds : []);
+    existingNames = mergedCatalog
+      .filter((m) => m.baseId === null || directIds.has(getCatalogItemId(m)))
+      .map((m) => m.name);
   } else {
+    // 'shopping_list'
     const clientList = appState.shoppingLists?.[resolvedClientId] || [];
     existingNames = clientList
       .filter(
@@ -2680,6 +2802,8 @@ export function analyzeBulkImport(
 
   const toImport = [];
   const duplicates = [];
+  let reusedCatalogCount = 0;
+  let newCatalogCount = 0;
 
   for (const entry of entries) {
     const existsInTarget = existingNames.some((n) => sameNameDeAT(n, entry.name));
@@ -2693,51 +2817,117 @@ export function analyzeBulkImport(
       continue;
     }
 
-    const catalogMatch = mergedCatalog.find((m) => sameNameDeAT(m.name, entry.name));
+    const mergedMatch = mergedCatalog.find((m) => sameNameDeAT(m.name, entry.name));
+    const baseMatch = !mergedMatch
+      ? baseCatalog.find((b) => sameNameDeAT(b.name, entry.name))
+      : null;
+    const catalogMatch = mergedMatch || baseMatch || null;
+
     const category =
       catalogMatch?.category ||
-      categorizeItem(entry.name, appState.learnedCategories || {});
+      detectCategory(entry.name, appState.learnedCategories || {});
+
+    const isSelectionTarget =
+      resolvedTarget === 'shop_selection' || resolvedTarget === 'client_selection';
+    const reuseCatalogId =
+      isSelectionTarget && catalogMatch
+        ? getCatalogItemId(catalogMatch)
+        : null;
+
+    if (isSelectionTarget) {
+      if (reuseCatalogId) {
+        reusedCatalogCount += 1;
+      } else {
+        newCatalogCount += 1;
+      }
+    } else if (resolvedTarget === 'base_catalog' || resolvedTarget === 'legacy_client_catalog') {
+      newCatalogCount += 1;
+    }
 
     toImport.push({
       name: catalogMatch ? catalogMatch.name : entry.name,
       qty: entry.qty,
-      unit: entry.unit || (target === 'list' && catalogMatch ? catalogMatch.unit : ''),
-      note: entry.note || (target === 'list' && catalogMatch ? catalogMatch.note : ''),
+      unit:
+        entry.unit ||
+        (resolvedTarget === 'shopping_list' && mergedMatch ? mergedMatch.unit : ''),
+      note:
+        entry.note ||
+        (resolvedTarget === 'shopping_list' && mergedMatch ? mergedMatch.note : ''),
       category,
+      reuseCatalogId,
       catalogRef:
-        target === 'list' && catalogMatch
-          ? { baseId: catalogMatch.baseId, clientItemId: catalogMatch.clientItemId }
+        resolvedTarget === 'shopping_list' && mergedMatch
+          ? { baseId: mergedMatch.baseId, clientItemId: mergedMatch.clientItemId }
           : null,
     });
   }
 
   return {
+    target: resolvedTarget,
     toImport,
     duplicates,
     newCount: toImport.length,
     existingCount: duplicates.length,
+    reusedCatalogCount,
+    newCatalogCount,
   };
 }
 
-export function importBulkEntries(
+export function applyBulkImport(
+  appState,
   rawText,
-  target = 'list',
-  clientId = state?.activeClientId,
-  shopId = getActiveShop(clientId)?.id
+  target = 'shopping_list',
+  clientId = appState?.activeClientId,
+  shopId
 ) {
-  if (!state || !clientId) return { importedCount: 0, skippedCount: 0 };
-
-  const targetShop = shopId || DEFAULT_SHOP_ID;
-  const analysis = analyzeBulkImport(rawText, state, target, clientId, targetShop);
-  if (analysis.toImport.length === 0) {
-    return { importedCount: 0, skippedCount: analysis.existingCount };
+  const resolvedTarget = normalizeBulkTarget(target);
+  if (!appState || !clientId) {
+    return {
+      importedCount: 0,
+      skippedCount: 0,
+      newCatalogCount: 0,
+      reusedCatalogCount: 0,
+      target: resolvedTarget,
+      snapshot: null,
+    };
   }
+
+  const client =
+    (appState.clients || []).find((c) => c.id === clientId) || appState.clients?.[0];
+  const resolvedClientId = client?.id || clientId;
+  const targetShop =
+    shopId || client?.activeShopId || client?.shops?.[0]?.id || DEFAULT_SHOP_ID;
+
+  const analysis = analyzeBulkImport(
+    rawText,
+    appState,
+    resolvedTarget,
+    resolvedClientId,
+    targetShop
+  );
+  if (analysis.toImport.length === 0) {
+    return {
+      importedCount: 0,
+      skippedCount: analysis.existingCount,
+      newCatalogCount: 0,
+      reusedCatalogCount: 0,
+      target: resolvedTarget,
+      snapshot: null,
+    };
+  }
+
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog),
+    clientCatalog: cloneDeep(appState.clientCatalog),
+    shoppingLists: cloneDeep(appState.shoppingLists),
+    clients: cloneDeep(appState.clients),
+  };
 
   const now = Date.now();
 
-  if (target === 'base') {
+  if (resolvedTarget === 'base_catalog') {
     for (const item of analysis.toImport) {
-      state.baseCatalog.push({
+      appState.baseCatalog.push({
         id: createId('base'),
         name: item.name,
         category: item.category,
@@ -2748,11 +2938,11 @@ export function importBulkEntries(
         updatedAt: now,
       });
     }
-  } else if (target === 'client') {
+  } else if (resolvedTarget === 'legacy_client_catalog') {
     for (const item of analysis.toImport) {
-      state.clientCatalog.push({
+      appState.clientCatalog.push({
         id: createId('cli'),
-        clientId,
+        clientId: resolvedClientId,
         baseRefId: null,
         name: item.name,
         category: item.category,
@@ -2763,8 +2953,36 @@ export function importBulkEntries(
         updatedAt: now,
       });
     }
+  } else if (
+    resolvedTarget === 'shop_selection' ||
+    resolvedTarget === 'client_selection'
+  ) {
+    const selectionShopId =
+      resolvedTarget === 'shop_selection' ? targetShop : DEFAULT_SHOP_ID;
+    for (const item of analysis.toImport) {
+      let catalogId = item.reuseCatalogId;
+      if (!catalogId) {
+        const created = {
+          id: createId('base'),
+          name: item.name,
+          category: item.category,
+          defaultQty: sanitizeQty(item.qty, item.unit),
+          unit: normalizeUnit(item.unit),
+          note: item.note,
+          createdAt: now,
+          updatedAt: now,
+        };
+        appState.baseCatalog.push(created);
+        catalogId = created.id;
+      }
+      applyAddToSelection(appState, catalogId, resolvedClientId, selectionShopId);
+    }
   } else {
-    const list = getListForClient(clientId);
+    // 'shopping_list' (lässt baseCatalog bei Einmal-Artikeln unberührt)
+    if (!Array.isArray(appState.shoppingLists[resolvedClientId])) {
+      appState.shoppingLists[resolvedClientId] = [];
+    }
+    const list = appState.shoppingLists[resolvedClientId];
     for (const item of analysis.toImport) {
       applyAddListItem(
         list,
@@ -2777,14 +2995,30 @@ export function importBulkEntries(
           category: item.category,
           catalogRef: item.catalogRef,
         },
-        state.learnedCategories
+        appState.learnedCategories
       );
     }
   }
 
-  commit();
   return {
     importedCount: analysis.toImport.length,
     skippedCount: analysis.existingCount,
+    newCatalogCount: analysis.newCatalogCount,
+    reusedCatalogCount: analysis.reusedCatalogCount,
+    target: resolvedTarget,
+    snapshot,
   };
+}
+
+export function importBulkEntries(
+  rawText,
+  target = 'shopping_list',
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  const result = applyBulkImport(state, rawText, target, clientId, shopId);
+  if (result.importedCount > 0) {
+    commit();
+  }
+  return result;
 }
