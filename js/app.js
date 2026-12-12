@@ -32,6 +32,15 @@ let ui = null;
 let photoViewer = null;
 let photoFileInput = null;
 let backupFileInput = null;
+let catalogSearchTimer = null;
+let lastPersistErrorToastAt = 0;
+
+function cancelCatalogSearchDebounce() {
+  if (catalogSearchTimer) {
+    clearTimeout(catalogSearchTimer);
+    catalogSearchTimer = null;
+  }
+}
 
 function resetSelectionPickMode() {
   if (!viewState.selectionPickMode) return;
@@ -52,9 +61,16 @@ function syncCatalogScopeFallback() {
 }
 
 function renderApp() {
+  cancelCatalogSearchDebounce();
   const state = store.getState();
   if (!state || !ui) return;
   ui.render(state, viewState);
+}
+
+function renderSearchOnly() {
+  const state = store.getState();
+  if (!state || !ui) return;
+  ui.renderSearchOnly(state, viewState);
 }
 
 function handleAddResultFeedback(result) {
@@ -75,6 +91,7 @@ function handleAddResultFeedback(result) {
 const actions = {
   onSwitchTab(tab) {
     if (viewState.activeTab === tab) return;
+    cancelCatalogSearchDebounce();
     resetSelectionPickMode();
     viewState.activeTab = tab;
     viewState.suggestionsOpen = false;
@@ -84,22 +101,36 @@ const actions = {
   onSearchInput(value) {
     viewState.searchQuery = value;
     viewState.suggestionsOpen = viewState.activeTab === 'list' && value.trim().length > 0;
-    renderApp();
+    cancelCatalogSearchDebounce();
+    if (viewState.activeTab === 'list') {
+      renderSearchOnly();
+      return;
+    }
+    ui?.syncSearchControls?.(viewState);
+    if (!value.trim()) {
+      renderSearchOnly();
+      return;
+    }
+    catalogSearchTimer = setTimeout(() => {
+      catalogSearchTimer = null;
+      renderSearchOnly();
+    }, 80);
   },
 
   onSearchFocus() {
     if (viewState.activeTab === 'list' && viewState.searchQuery.trim().length > 0) {
       viewState.suggestionsOpen = true;
-      renderApp();
+      renderSearchOnly();
     }
   },
 
   onCloseSuggestions() {
     viewState.suggestionsOpen = false;
-    renderApp();
+    renderSearchOnly();
   },
 
   onQuickSubmit(rawValue) {
+    cancelCatalogSearchDebounce();
     const query = String(rawValue ?? '').trim();
     if (!query) return;
 
@@ -352,7 +383,7 @@ const actions = {
   onClearShoppingList() {
     const result = store.clearShoppingList();
     if (!result) return;
-    syncPhotoCounts();
+    result.previousPhotosPromise?.then(() => syncPhotoCounts());
     ui.showSnackbar('Einkaufsliste geleert', {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
@@ -693,7 +724,7 @@ const actions = {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
       ui.showSnackbar(`Backup „${filename}“ gespeichert`, { durationMs: 2800 });
     } catch (err) {
       console.error('Backup-Export fehlgeschlagen:', err);
@@ -853,7 +884,7 @@ function registerServiceWorker() {
   }
 
   navigator.serviceWorker
-    .register('./sw.js', { scope: './' })
+    .register('./sw.js', { scope: './', updateViaCache: 'none' })
     .then((registration) => {
       if (registration.waiting) {
         promptUpdate(registration.waiting);
@@ -881,12 +912,13 @@ function registerServiceWorker() {
 }
 
 function syncViewportHeight() {
-  const h = Math.round(
-    window.visualViewport ? window.visualViewport.height : window.innerHeight
-  );
+  const vv = window.visualViewport;
+  const h = Math.round(vv ? vv.height : window.innerHeight);
+  const offsetTop = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
   if (h > 0) {
     document.documentElement.style.setProperty('--app-height', `${h}px`);
   }
+  document.documentElement.style.setProperty('--app-offset-top', `${offsetTop}px`);
   window.scrollTo(0, 0);
 }
 
@@ -896,7 +928,7 @@ function initViewportSync() {
   window.addEventListener('orientationchange', syncViewportHeight);
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncViewportHeight);
-    window.visualViewport.addEventListener('scroll', () => window.scrollTo(0, 0));
+    window.visualViewport.addEventListener('scroll', syncViewportHeight);
   }
 }
 
@@ -908,7 +940,7 @@ async function bootstrap() {
   photoViewer = createPhotoViewer({
     rootEl: document.getElementById('photo-viewer-root'),
     onUpdateMarkers(photoId, markers) {
-      store.updateScanPhotoMarkers(photoId, markers);
+      store.updateScanPhotoMarkers(photoId, markers).catch(() => {});
     },
     onRequestAddPhoto() {
       triggerPhotoPicker();
@@ -951,6 +983,20 @@ async function bootstrap() {
       }
     });
   }
+
+  store.onPersistError((err) => {
+    const now = Date.now();
+    if (now - lastPersistErrorToastAt < 4000) return;
+    lastPersistErrorToastAt = now;
+    if (err?.name === 'QuotaExceededError') {
+      ui?.showSnackbar(
+        'Speicher voll – Änderungen konnten nicht gesichert werden. Bitte alte Foto-Zettel löschen.',
+        { durationMs: 5500 }
+      );
+    } else {
+      ui?.showSnackbar('Lokales Speichern fehlgeschlagen.', { durationMs: 4500 });
+    }
+  });
 
   store.subscribe(() => {
     viewState.photoCountsByKey = store.getPhotoCountsSnapshot();

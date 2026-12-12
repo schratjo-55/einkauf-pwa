@@ -352,8 +352,14 @@ export async function preparePhotoBlob(
 
   try {
     if (typeof createImageBitmap === 'function') {
-      bitmap = await createImageBitmap(file);
-      source = bitmap;
+      try {
+        bitmap = await createImageBitmap(file);
+        source = bitmap;
+      } catch (bitmapErr) {
+        console.warn('createImageBitmap fehlgeschlagen, nutze <img>-Fallback:', bitmapErr);
+        bitmap = null;
+        source = await loadImageElement(file);
+      }
     } else {
       source = await loadImageElement(file);
     }
@@ -727,6 +733,7 @@ export function createPhotoViewer({
     }
 
     dom.titleEl.textContent = headerTitle;
+    if (dom.errorMsg) dom.errorMsg.hidden = true;
     activeObjectUrl = URL.createObjectURL(photo.blob);
     dom.img.src = activeObjectUrl;
 
@@ -816,7 +823,17 @@ export function createPhotoViewer({
     markerSvg.setAttribute('class', 'pv-marker-svg');
     markerSvg.setAttribute('aria-hidden', 'true');
     layer.append(img, markerSvg);
-    stage.appendChild(layer);
+    const errorMsg = el('div', 'pv-error-msg', 'Foto konnte nicht geladen werden.');
+    errorMsg.hidden = true;
+    img.addEventListener('error', () => {
+      if (openFlag && activeObjectUrl) {
+        errorMsg.hidden = false;
+      }
+    });
+    img.addEventListener('load', () => {
+      errorMsg.hidden = true;
+    });
+    stage.append(layer, errorMsg);
 
     // Bottom Toolbar (einhandbedienbar)
     const toolbar = el('footer', 'pv-toolbar');
@@ -918,6 +935,7 @@ export function createPhotoViewer({
       stage,
       layer,
       img,
+      errorMsg,
       markerSvg,
       readBtn,
       markBtn,

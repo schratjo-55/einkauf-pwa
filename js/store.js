@@ -279,6 +279,8 @@ export function createDefaultState({ seedBaseCatalog = false } = {}) {
  * - Ergänzt unit auf BaseCatalogItem / ClientCatalogItem / ShoppingListItem
  * - Ergänzt shopId auf jedem ShoppingListItem (Standard: erstes Geschäft / 'shop_default')
  */
+const VALID_ITEM_STATUSES = new Set(['open', 'done', 'out_of_stock']);
+
 export function migrateState(loaded) {
   if (
     !loaded ||
@@ -291,7 +293,15 @@ export function migrateState(loaded) {
 
   let migrated = loaded.schemaVersion !== CURRENT_SCHEMA_VERSION;
 
-  const clients = loaded.clients.map((rawClient, idx) => {
+  const validRawClients = loaded.clients.filter((c) => c && typeof c === 'object');
+  if (validRawClients.length !== loaded.clients.length) {
+    migrated = true;
+  }
+  if (validRawClients.length === 0) {
+    return { state: createDefaultState(), migrated: true };
+  }
+
+  const clients = validRawClients.map((rawClient, idx) => {
     let shops = Array.isArray(rawClient.shops)
       ? rawClient.shops
           .filter(
@@ -348,54 +358,103 @@ export function migrateState(loaded) {
     };
   });
 
-  const activeClientId = clients.some((c) => c.id === loaded.activeClientId)
+  const validClientIds = new Set(clients.map((c) => c.id));
+  const activeClientId = validClientIds.has(loaded.activeClientId)
     ? loaded.activeClientId
     : clients[0].id;
 
-  const baseCatalog = Array.isArray(loaded.baseCatalog)
-    ? loaded.baseCatalog.map((b) => {
-        const unit = normalizeUnit(b.unit);
-        if (b.unit === undefined) migrated = true;
-        return {
-          ...b,
-          unit,
-          defaultQty: sanitizeQty(b.defaultQty, unit),
-          note: String(b.note ?? ''),
-        };
-      })
-    : [];
+  const baseCatalog = [];
+  if (Array.isArray(loaded.baseCatalog)) {
+    for (const b of loaded.baseCatalog) {
+      if (!b || typeof b !== 'object' || typeof b.name !== 'string' || !b.name.trim()) {
+        migrated = true;
+        continue;
+      }
+      const cleanName = b.name.trim();
+      const id = typeof b.id === 'string' && b.id.trim() ? b.id : createId('base');
+      if (id !== b.id) migrated = true;
+      const category = isValidCategory(b.category) ? b.category : categorizeItem(cleanName);
+      if (category !== b.category) migrated = true;
+      const unit = normalizeUnit(b.unit);
+      if (b.unit === undefined) migrated = true;
+      baseCatalog.push({
+        ...b,
+        id,
+        name: cleanName,
+        category,
+        unit,
+        defaultQty: sanitizeQty(b.defaultQty, unit),
+        note: String(b.note ?? ''),
+      });
+    }
+  } else if (loaded.baseCatalog !== undefined) {
+    migrated = true;
+  }
 
-  const clientCatalog = Array.isArray(loaded.clientCatalog)
-    ? loaded.clientCatalog.map((entry) => {
-        const isOverride = Boolean(entry.baseRefId);
-        let unit;
-        if (isOverride) {
-          if (entry.unit === undefined) {
-            unit = null;
-            migrated = true;
-          } else {
-            unit = entry.unit === null ? null : normalizeUnit(entry.unit);
-          }
-        } else {
-          if (entry.unit === undefined) migrated = true;
-          unit = normalizeUnit(entry.unit);
+  const clientCatalog = [];
+  if (Array.isArray(loaded.clientCatalog)) {
+    for (const entry of loaded.clientCatalog) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        typeof entry.id !== 'string' ||
+        !entry.id.trim() ||
+        typeof entry.clientId !== 'string' ||
+        !validClientIds.has(entry.clientId)
+      ) {
+        migrated = true;
+        continue;
+      }
+      const isOverride = Boolean(entry.baseRefId);
+      let nextName = entry.name;
+      let nextCategory = entry.category;
+      if (!isOverride) {
+        if (typeof entry.name !== 'string' || !entry.name.trim()) {
+          migrated = true;
+          continue;
         }
-        return {
-          ...entry,
-          unit,
-          defaultQty:
-            entry.defaultQty === null || entry.defaultQty === undefined
-              ? isOverride
-                ? null
-                : 1
-              : sanitizeQty(entry.defaultQty, unit || ''),
-        };
-      })
-    : [];
+        nextName = entry.name.trim();
+        if (!isValidCategory(entry.category)) {
+          nextCategory = categorizeItem(nextName);
+          migrated = true;
+        }
+      } else if (entry.category !== null && entry.category !== undefined && !isValidCategory(entry.category)) {
+        nextCategory = null;
+        migrated = true;
+      }
+
+      let unit;
+      if (isOverride) {
+        if (entry.unit === undefined) {
+          unit = null;
+          migrated = true;
+        } else {
+          unit = entry.unit === null ? null : normalizeUnit(entry.unit);
+        }
+      } else {
+        if (entry.unit === undefined) migrated = true;
+        unit = normalizeUnit(entry.unit);
+      }
+      clientCatalog.push({
+        ...entry,
+        name: nextName,
+        category: nextCategory,
+        unit,
+        defaultQty:
+          entry.defaultQty === null || entry.defaultQty === undefined
+            ? isOverride
+              ? null
+              : 1
+            : sanitizeQty(entry.defaultQty, unit || ''),
+      });
+    }
+  } else if (loaded.clientCatalog !== undefined) {
+    migrated = true;
+  }
 
   const shoppingLists = {};
   const rawLists =
-    loaded.shoppingLists && typeof loaded.shoppingLists === 'object'
+    loaded.shoppingLists && typeof loaded.shoppingLists === 'object' && !Array.isArray(loaded.shoppingLists)
       ? loaded.shoppingLists
       : {};
 
@@ -404,20 +463,54 @@ export function migrateState(loaded) {
     const fallbackShopId = client.shops[0].id;
     const rawItems = Array.isArray(rawLists[client.id]) ? rawLists[client.id] : [];
 
-    shoppingLists[client.id] = rawItems.map((item) => {
+    const cleanedItems = [];
+    for (const item of rawItems) {
+      if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.trim()) {
+        migrated = true;
+        continue;
+      }
+      const cleanName = item.name.trim();
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id : createId('item');
+      if (id !== item.id) migrated = true;
       const hasValidShop = typeof item.shopId === 'string' && validShopIds.has(item.shopId);
       if (!hasValidShop) migrated = true;
       const unit = normalizeUnit(item.unit);
       if (item.unit === undefined) migrated = true;
+      const status = VALID_ITEM_STATUSES.has(item.status) ? item.status : 'open';
+      if (status !== item.status) migrated = true;
+      const category = isValidCategory(item.category) ? item.category : categorizeItem(cleanName);
+      if (category !== item.category) migrated = true;
 
-      return {
+      cleanedItems.push({
         ...item,
+        id,
+        name: cleanName,
         shopId: hasValidShop ? item.shopId : fallbackShopId,
+        status,
+        category,
         unit,
         qty: sanitizeQty(item.qty, unit),
         note: String(item.note ?? ''),
-      };
-    });
+      });
+    }
+    shoppingLists[client.id] = cleanedItems;
+  }
+
+  const learnedCategories = {};
+  if (
+    loaded.learnedCategories &&
+    typeof loaded.learnedCategories === 'object' &&
+    !Array.isArray(loaded.learnedCategories)
+  ) {
+    for (const [k, v] of Object.entries(loaded.learnedCategories)) {
+      if (typeof k === 'string' && k.trim() && isValidCategory(v)) {
+        learnedCategories[k] = v;
+      } else {
+        migrated = true;
+      }
+    }
+  } else if (loaded.learnedCategories !== undefined) {
+    migrated = true;
   }
 
   const rawCategoryOrder = loaded.settings?.categoryOrder;
@@ -438,10 +531,7 @@ export function migrateState(loaded) {
     baseCatalog,
     clientCatalog,
     shoppingLists,
-    learnedCategories:
-      loaded.learnedCategories && typeof loaded.learnedCategories === 'object'
-        ? { ...loaded.learnedCategories }
-        : {},
+    learnedCategories,
     settings: {
       wakeLockEnabled: loaded.settings?.wakeLockEnabled ?? true,
       doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
@@ -466,6 +556,11 @@ export function migrateState(loaded) {
         }
       }
     }
+  }
+
+  // Verwaiste Katalog-Referenzen in Overrides, selectionIds und Listen bereinigen (idempotent)
+  if (pruneOrphanedCatalogRefs(normalized)) {
+    migrated = true;
   }
 
   return { state: normalized, migrated };
@@ -775,7 +870,24 @@ let state = null;
 let writeQueue = Promise.resolve();
 let photoWriteQueue = Promise.resolve();
 const listeners = new Set();
+const persistErrorListeners = new Set();
 const photoCountMap = new Map();
+
+function notifyPersistError(err) {
+  for (const fn of persistErrorListeners) {
+    try {
+      fn(err);
+    } catch (cbErr) {
+      console.error('Fehler im Persist-Error-Listener:', cbErr);
+    }
+  }
+}
+
+export function onPersistError(listener) {
+  if (typeof listener !== 'function') return () => {};
+  persistErrorListeners.add(listener);
+  return () => persistErrorListeners.delete(listener);
+}
 let storageInfo = {
   supported: false,
   persisted: false,
@@ -1026,6 +1138,7 @@ export function saveScanPhoto({
   });
   photoWriteQueue = op.catch((err) => {
     console.error('Fehler beim Speichern des Zettel-Fotos:', err);
+    notifyPersistError(err);
   });
   return op;
 }
@@ -1054,7 +1167,8 @@ export function updateScanPhotoMarkers(photoId, markers) {
     return normalizePhotoRecord(existing);
   });
   photoWriteQueue = op.catch((err) => {
-    console.error('Fehler beim Speichern der Häkchen-Pins:', err);
+    console.error('Fehler beim Speichern der Durchstreich-Linien:', err);
+    notifyPersistError(err);
   });
   return op;
 }
@@ -1103,6 +1217,58 @@ export function deleteScanPhotosForShop(clientId, shopId) {
   });
   photoWriteQueue = op.catch((err) => {
     console.error('Fehler beim Bereinigen der Geschäfts-Fotos:', err);
+  });
+  return op;
+}
+
+/**
+ * Atomare Operation auf photoWriteQueue: Liest alle Fotos eines Geschäfts,
+ * löscht sie in derselben readwrite-Transaktion und gibt die gelöschten Records
+ * (sortiert nach createdAt) für ein sicheres Undo zurück.
+ */
+export function takeAndDeleteScanPhotosForShop(
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  if (!db || !clientId) return Promise.resolve([]);
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  const op = photoWriteQueue
+    .then(
+      () =>
+        new Promise((resolve, reject) => {
+          const removed = [];
+          const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
+          const store = tx.objectStore(STORE_SCAN_PHOTOS);
+          const index = store.index('by_clientId');
+          const req = index.openCursor(IDBKeyRange.only(clientId));
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              const val = cursor.value;
+              if ((val?.shopId || DEFAULT_SHOP_ID) === targetShop) {
+                removed.push(normalizePhotoRecord(val));
+                cursor.delete();
+              }
+              cursor.continue();
+            }
+          };
+          req.onerror = () => reject(req.error);
+          tx.oncomplete = () => {
+            removed.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+            resolve(removed);
+          };
+          tx.onerror = () => reject(tx.error);
+        })
+    )
+    .then(async (removed) => {
+      if (removed.length > 0) {
+        await refreshPhotoCounts();
+        notify();
+      }
+      return removed;
+    });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim atomaren Entfernen der Geschäfts-Fotos:', err);
   });
   return op;
 }
@@ -1163,14 +1329,14 @@ export function clearAllScanPhotos() {
 }
 
 function persistRoot() {
-  if (!db || !state) return writeQueue;
+  if (!db || !state) return Promise.resolve();
   const snapshot = cloneDeep(state);
-  writeQueue = writeQueue
-    .then(() => idbPut(STORE_APP_STATE, KEY_ROOT, snapshot))
-    .catch((err) => {
-      console.error('Fehler beim Speichern in IndexedDB:', err);
-    });
-  return writeQueue;
+  const op = writeQueue.then(() => idbPut(STORE_APP_STATE, KEY_ROOT, snapshot));
+  writeQueue = op.catch((err) => {
+    console.error('Fehler beim Speichern in IndexedDB:', err);
+    notifyPersistError(err);
+  });
+  return op;
 }
 
 function notify() {
@@ -1184,7 +1350,9 @@ function notify() {
 }
 
 function commit() {
-  persistRoot();
+  persistRoot().catch(() => {
+    // Fehler wird bereits über writeQueue -> console.error & notifyPersistError gemeldet
+  });
   notify();
 }
 
@@ -2046,23 +2214,37 @@ export function removeItemFromClientSelection(clientId, itemOrId) {
  * ohne laufende Einkaufslisten-Einträge oder rein klientenspezifische Artikel zu löschen.
  */
 function pruneOrphanedCatalogRefs(appState) {
+  let changed = false;
   const validBaseIds = new Set((appState.baseCatalog || []).map((b) => b.id));
 
   // Verwaiste Overrides entfernen; rein klientenspezifische Artikel (baseRefId === null) erhalten
-  appState.clientCatalog = (appState.clientCatalog || []).filter(
+  const prevClientCatalog = appState.clientCatalog || [];
+  const nextClientCatalog = prevClientCatalog.filter(
     (entry) => !entry.baseRefId || validBaseIds.has(entry.baseRefId)
   );
+  if (nextClientCatalog.length !== prevClientCatalog.length) {
+    changed = true;
+  }
+  appState.clientCatalog = nextClientCatalog;
 
   const validClientItemIds = new Set(appState.clientCatalog.map((entry) => entry.id));
   const validCatalogIds = new Set([...validBaseIds, ...validClientItemIds]);
 
   for (const client of appState.clients || []) {
     if (Array.isArray(client.selectionIds)) {
-      client.selectionIds = client.selectionIds.filter((id) => validCatalogIds.has(id));
+      const nextSel = client.selectionIds.filter((id) => validCatalogIds.has(id));
+      if (nextSel.length !== client.selectionIds.length) {
+        client.selectionIds = nextSel;
+        changed = true;
+      }
     }
     for (const shop of client.shops || []) {
       if (Array.isArray(shop.selectionIds)) {
-        shop.selectionIds = shop.selectionIds.filter((id) => validCatalogIds.has(id));
+        const nextShopSel = shop.selectionIds.filter((id) => validCatalogIds.has(id));
+        if (nextShopSel.length !== shop.selectionIds.length) {
+          shop.selectionIds = nextShopSel;
+          changed = true;
+        }
       }
     }
   }
@@ -2078,20 +2260,31 @@ function pruneOrphanedCatalogRefs(appState) {
           validClientItemIds.has(entry.catalogRef.clientItemId);
         if (!hasValidBase && !hasValidClient) {
           entry.catalogRef = null;
+          changed = true;
         } else {
-          entry.catalogRef = {
-            baseId: hasValidBase ? entry.catalogRef.baseId : null,
-            clientItemId: hasValidClient ? entry.catalogRef.clientItemId : null,
-          };
+          const nextBase = hasValidBase ? entry.catalogRef.baseId : null;
+          const nextClient = hasValidClient ? entry.catalogRef.clientItemId : null;
+          if (
+            nextBase !== entry.catalogRef.baseId ||
+            nextClient !== entry.catalogRef.clientItemId
+          ) {
+            entry.catalogRef = {
+              baseId: nextBase,
+              clientItemId: nextClient,
+            };
+            changed = true;
+          }
         }
       }
       if ('catalogItemId' in entry && entry.catalogItemId !== null) {
         if (!validCatalogIds.has(entry.catalogItemId)) {
           entry.catalogItemId = null;
+          changed = true;
         }
       }
     }
   }
+  return changed;
 }
 
 export function applyResetBaseCatalogToDefault(appState) {
@@ -2233,8 +2426,14 @@ export function purgeUnusedBaseCatalogItems() {
 
 export async function factoryResetApp() {
   await clearAllScanPhotos();
+  const prevState = state;
   state = applyFactoryReset();
-  await persistRoot();
+  try {
+    await persistRoot();
+  } catch (err) {
+    state = prevState;
+    throw err;
+  }
   await refreshStorageInfo();
   notify();
   return state;
@@ -3320,17 +3519,13 @@ export function clearShoppingList(
   const cleared = applyClearShoppingList(state, clientId, targetShop);
   if (!cleared) return null;
 
-  const previousPhotosPromise = getScanPhotosForShop(clientId, targetShop)
-    .then(async (photos) => {
-      if (photos.length > 0) {
-        await deleteScanPhotosForShop(clientId, targetShop);
-      }
-      return photos;
-    })
-    .catch((err) => {
-      console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
-      return [];
-    });
+  const previousPhotosPromise = takeAndDeleteScanPhotosForShop(
+    clientId,
+    targetShop
+  ).catch((err) => {
+    console.warn('Scan-Fotos konnten beim Leeren nicht gelöscht werden:', err);
+    return [];
+  });
 
   commit();
   return {
@@ -3433,25 +3628,85 @@ export function parseAndValidateBackup(jsonText) {
     }
   }
 
-  if (rawData.baseCatalog !== undefined && !Array.isArray(rawData.baseCatalog)) {
-    return { ok: false, error: 'Grundkatalog im Backup ist beschädigt.' };
+  if (rawData.baseCatalog !== undefined) {
+    if (!Array.isArray(rawData.baseCatalog)) {
+      return { ok: false, error: 'Grundkatalog im Backup ist beschädigt.' };
+    }
+    for (const b of rawData.baseCatalog) {
+      if (
+        !b ||
+        typeof b !== 'object' ||
+        Array.isArray(b) ||
+        typeof b.id !== 'string' ||
+        !b.id.trim() ||
+        typeof b.name !== 'string' ||
+        !b.name.trim()
+      ) {
+        return { ok: false, error: 'Grundkatalog im Backup enthält ungültige Einträge.' };
+      }
+    }
   }
-  if (rawData.clientCatalog !== undefined && !Array.isArray(rawData.clientCatalog)) {
-    return { ok: false, error: 'Klienten-Katalog im Backup ist beschädigt.' };
+  if (rawData.clientCatalog !== undefined) {
+    if (!Array.isArray(rawData.clientCatalog)) {
+      return { ok: false, error: 'Klienten-Katalog im Backup ist beschädigt.' };
+    }
+    for (const entry of rawData.clientCatalog) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        Array.isArray(entry) ||
+        typeof entry.id !== 'string' ||
+        !entry.id.trim() ||
+        typeof entry.clientId !== 'string' ||
+        !entry.clientId.trim()
+      ) {
+        return { ok: false, error: 'Klienten-Katalog im Backup enthält ungültige Einträge.' };
+      }
+    }
+  }
+  if (rawData.shoppingLists !== undefined) {
+    if (
+      !rawData.shoppingLists ||
+      typeof rawData.shoppingLists !== 'object' ||
+      Array.isArray(rawData.shoppingLists)
+    ) {
+      return { ok: false, error: 'Einkaufslisten im Backup sind beschädigt.' };
+    }
+    for (const list of Object.values(rawData.shoppingLists)) {
+      if (!Array.isArray(list)) {
+        return { ok: false, error: 'Einkaufslisten im Backup enthalten ungültige Einträge.' };
+      }
+      for (const item of list) {
+        if (
+          !item ||
+          typeof item !== 'object' ||
+          Array.isArray(item) ||
+          typeof item.name !== 'string' ||
+          !item.name.trim()
+        ) {
+          return { ok: false, error: 'Einkaufslisten im Backup enthalten ungültige Einträge.' };
+        }
+      }
+    }
   }
   if (
-    rawData.shoppingLists !== undefined &&
-    (!rawData.shoppingLists ||
-      typeof rawData.shoppingLists !== 'object' ||
-      Array.isArray(rawData.shoppingLists))
+    rawData.learnedCategories !== undefined &&
+    (!rawData.learnedCategories ||
+      typeof rawData.learnedCategories !== 'object' ||
+      Array.isArray(rawData.learnedCategories))
   ) {
-    return { ok: false, error: 'Einkaufslisten im Backup sind beschädigt.' };
+    return { ok: false, error: 'Gelernte Kategorien im Backup sind beschädigt.' };
   }
 
-  const { state: migratedState } = migrateState({
-    ...rawData,
-    schemaVersion: version,
-  });
+  let migratedState;
+  try {
+    ({ state: migratedState } = migrateState({
+      ...rawData,
+      schemaVersion: version,
+    }));
+  } catch {
+    return { ok: false, error: 'Backup-Daten konnten nicht verarbeitet werden.' };
+  }
 
   const shopCount = migratedState.clients.reduce(
     (sum, c) => sum + (Array.isArray(c.shops) ? c.shops.length : 0),
@@ -3484,9 +3739,38 @@ export function parseAndValidateBackup(jsonText) {
   };
 }
 
-function cleanupOrphanedPhotos(validClientIds) {
+export function buildValidPhotoScopeMap(clients) {
+  const map = new Map();
+  for (const client of Array.isArray(clients) ? clients : []) {
+    if (typeof client === 'string') {
+      if (client.trim()) map.set(client, null);
+      continue;
+    }
+    if (!client || typeof client.id !== 'string' || !client.id.trim()) continue;
+    const shopIds = new Set();
+    for (const shop of Array.isArray(client.shops) ? client.shops : []) {
+      if (shop && typeof shop.id === 'string' && shop.id.trim()) {
+        shopIds.add(shop.id);
+      }
+    }
+    if (shopIds.size === 0) shopIds.add(DEFAULT_SHOP_ID);
+    map.set(client.id, shopIds);
+  }
+  return map;
+}
+
+export function isPhotoRecordOrphaned(record, validScopeMap) {
+  if (!record || typeof record.clientId !== 'string') return true;
+  if (!validScopeMap.has(record.clientId)) return true;
+  const validShops = validScopeMap.get(record.clientId);
+  if (validShops === null) return false;
+  const shopId = record.shopId || DEFAULT_SHOP_ID;
+  return !validShops.has(shopId);
+}
+
+function cleanupOrphanedPhotos(clientsOrIds) {
   if (!db) return Promise.resolve();
-  const validSet = new Set(validClientIds);
+  const validScopeMap = buildValidPhotoScopeMap(clientsOrIds);
   const op = photoWriteQueue
     .then(
       () =>
@@ -3498,7 +3782,7 @@ function cleanupOrphanedPhotos(validClientIds) {
             const cursor = req.result;
             if (cursor) {
               const val = cursor.value;
-              if (!val || !validSet.has(val.clientId)) {
+              if (isPhotoRecordOrphaned(val, validScopeMap)) {
                 cursor.delete();
               }
               cursor.continue();
@@ -3518,9 +3802,15 @@ function cleanupOrphanedPhotos(validClientIds) {
 
 export async function applyImportedState(validatedState) {
   const { state: normalized } = migrateState(validatedState);
+  const prevState = state;
   state = cloneDeep(normalized);
-  await persistRoot();
-  await cleanupOrphanedPhotos(state.clients.map((c) => c.id));
+  try {
+    await persistRoot();
+  } catch (err) {
+    state = prevState;
+    throw err;
+  }
+  await cleanupOrphanedPhotos(state.clients);
   notify();
   return state;
 }

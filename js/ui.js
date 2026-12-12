@@ -544,17 +544,53 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet-Hilfsfunktion ---
 
+  let activeSheetOnClose = null;
+  let lastFocusedBeforeSheet = null;
+
+  function runActiveSheetCleanup() {
+    const cleanup = activeSheetOnClose;
+    activeSheetOnClose = null;
+    if (typeof cleanup === 'function') {
+      try {
+        cleanup();
+      } catch (err) {
+        console.warn('Sheet-Cleanup-Fehler:', err);
+      }
+    }
+  }
+
   function closeSheet() {
+    if (dom.sheetRoot.hidden && !activeSheetOnClose) return;
+    runActiveSheetCleanup();
     dom.sheetRoot.hidden = true;
     dom.sheetRoot.replaceChildren();
+    const prevFocus = lastFocusedBeforeSheet;
+    lastFocusedBeforeSheet = null;
+    if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+      try {
+        prevFocus.focus({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+    }
   }
 
   function openSheet(title, buildBody, options = {}) {
+    const wasHidden = dom.sheetRoot.hidden;
+    runActiveSheetCleanup();
+    if (wasHidden) {
+      lastFocusedBeforeSheet =
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    }
+
     dom.sheetRoot.replaceChildren();
     const sheet = el('div', 'sheet');
     sheet.setAttribute('role', 'dialog');
     sheet.setAttribute('aria-modal', 'true');
     sheet.setAttribute('aria-label', title);
+    sheet.tabIndex = -1;
 
     const handle = el('div', 'sheet-handle');
     const header = el('div', 'sheet-header');
@@ -567,11 +603,26 @@ export function createUI(actions) {
 
     header.append(h2, closeBtn);
     const body = el('div', options.stickyFooter ? 'sheet-body has-sticky-footer' : 'sheet-body');
-    buildBody(body, closeSheet);
+    activeSheetOnClose = typeof options.onClose === 'function' ? options.onClose : null;
+    const registerOnClose = (fn) => {
+      activeSheetOnClose = typeof fn === 'function' ? fn : null;
+    };
+    buildBody(body, closeSheet, registerOnClose);
 
     sheet.append(handle, header, body);
     dom.sheetRoot.appendChild(sheet);
     dom.sheetRoot.hidden = false;
+
+    if (
+      typeof document !== 'undefined' &&
+      (!document.activeElement || !sheet.contains(document.activeElement))
+    ) {
+      try {
+        sheet.focus({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+    }
   }
 
   // --- Touch-sicheres Drag & Drop (Pointer Events, kein HTML5 draggable) ---
@@ -1044,6 +1095,16 @@ export function createUI(actions) {
     strip.scrollLeft = shopBarScrollLeft;
   }
 
+  function syncSearchControls(viewState) {
+    const isList = viewState.activeTab === 'list';
+    if (dom.searchInput.value !== viewState.searchQuery) {
+      dom.searchInput.value = viewState.searchQuery;
+    }
+    const hasQuery = viewState.searchQuery.trim().length > 0;
+    dom.searchClearBtn.hidden = !hasQuery;
+    dom.quickAddBtn.hidden = !(hasQuery && isList);
+  }
+
   function renderChrome(state, viewState) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
@@ -1095,12 +1156,7 @@ export function createUI(actions) {
         ? 'Gesamtkatalog durchsuchen…'
         : 'Katalog durchsuchen…';
 
-    if (dom.searchInput.value !== viewState.searchQuery) {
-      dom.searchInput.value = viewState.searchQuery;
-    }
-    const hasQuery = viewState.searchQuery.trim().length > 0;
-    dom.searchClearBtn.hidden = !hasQuery;
-    dom.quickAddBtn.hidden = !(hasQuery && isList);
+    syncSearchControls(viewState);
   }
 
   // --- Rendering: Suchvorschläge-Popover (Tab Einkaufsliste) ---
@@ -1901,36 +1957,6 @@ export function createUI(actions) {
       clearUnusedPurgeArm();
     }
 
-    let primary;
-    let secondary;
-    if (isUnusedView) {
-      const unusedMerged = mergedAll.filter((item) => item.baseId && unusedIdSet.has(item.baseId));
-      primary = viewState.searchQuery.trim()
-        ? searchMergedCatalog(unusedMerged, viewState.searchQuery)
-        : unusedMerged;
-      secondary = [];
-    } else {
-      const searchRes = isPickMode
-        ? searchCatalogWithFallback(
-            state,
-            activeClient.id,
-            activeShop.id,
-            'all',
-            viewState.searchQuery,
-            viewState.catalogCategory
-          )
-        : searchCatalogWithFallback(
-            state,
-            activeClient.id,
-            activeShop.id,
-            effectiveScope,
-            viewState.searchQuery,
-            viewState.catalogCategory
-          );
-      primary = searchRes.primary;
-      secondary = searchRes.secondary;
-    }
-
     const frag = document.createDocumentFragment();
 
     // Sticky-Header: Bestückungs-Banner ODER Ebenen-Umschalter (+ Aktionszeile) + Kategorie-Chips / "+ Neu"
@@ -2104,6 +2130,72 @@ export function createUI(actions) {
 
     frag.appendChild(stickyHeader);
 
+    const resultsContainer = el('div', 'catalog-results');
+    resultsContainer.setAttribute('data-catalog-results', 'true');
+    renderCatalogResultsInto(resultsContainer, state, viewState);
+    frag.appendChild(resultsContainer);
+
+    dom.mainContent.replaceChildren(frag);
+    strip.scrollLeft = chipStripScrollLeft;
+  }
+
+  function renderCatalogResultsInto(resultsContainer, state, viewState) {
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    const activeShop = getActiveShop(state.activeClientId);
+    const shopList = getListForShop(state.activeClientId, activeShop.id);
+    const mergedAll = mergeCatalogForClient(state, state.activeClientId);
+
+    const hasNamedShop = Boolean(activeShop && activeShop.id !== DEFAULT_SHOP_ID);
+    const isPickMode = Boolean(viewState.selectionPickMode);
+    const pickTarget = isPickMode
+      ? viewState.selectionPickTarget === 'shop' && hasNamedShop
+        ? 'shop'
+        : 'client'
+      : null;
+    const effectiveScope =
+      viewState.catalogScope === 'shop' && !hasNamedShop
+        ? 'client'
+        : viewState.catalogScope || 'all';
+
+    const unusedBaseItems = getUnusedBaseCatalogItems(state);
+    const unusedCount = unusedBaseItems.length;
+    const unusedIdSet = new Set(unusedBaseItems.map((b) => b.id));
+    const canShowUnusedFilter = !isPickMode && effectiveScope === 'all' && unusedCount > 0;
+    const isUnusedView =
+      canShowUnusedFilter && viewState.catalogCategory === UNUSED_CATEGORY_FILTER;
+
+    let primary;
+    let secondary;
+    if (isUnusedView) {
+      const unusedMerged = mergedAll.filter((item) => item.baseId && unusedIdSet.has(item.baseId));
+      primary = viewState.searchQuery.trim()
+        ? searchMergedCatalog(unusedMerged, viewState.searchQuery)
+        : unusedMerged;
+      secondary = [];
+    } else {
+      const searchRes = isPickMode
+        ? searchCatalogWithFallback(
+            state,
+            activeClient.id,
+            activeShop.id,
+            'all',
+            viewState.searchQuery,
+            viewState.catalogCategory
+          )
+        : searchCatalogWithFallback(
+            state,
+            activeClient.id,
+            activeShop.id,
+            effectiveScope,
+            viewState.searchQuery,
+            viewState.catalogCategory
+          );
+      primary = searchRes.primary;
+      secondary = searchRes.secondary;
+    }
+
+    const frag = document.createDocumentFragment();
     const q = viewState.searchQuery.trim();
     const normQ = normalizeItemName(q);
 
@@ -2127,8 +2219,7 @@ export function createUI(actions) {
       actWrap.appendChild(createFirstBtn);
       empty.appendChild(actWrap);
       frag.appendChild(empty);
-      dom.mainContent.replaceChildren(frag);
-      strip.scrollLeft = chipStripScrollLeft;
+      resultsContainer.replaceChildren(frag);
       return;
     }
 
@@ -2401,8 +2492,7 @@ export function createUI(actions) {
       frag.appendChild(quickCreate);
     }
 
-    dom.mainContent.replaceChildren(frag);
-    strip.scrollLeft = chipStripScrollLeft;
+    resultsContainer.replaceChildren(frag);
   }
 
   // --- Bottom-Sheet: Direkt-Eingabe Menge & Einheit ---
@@ -2507,7 +2597,7 @@ export function createUI(actions) {
           itemSelector: '.shop-manage-row[data-shop-id]',
           handleSelector: '.drag-handle',
           idAttr: 'data-shop-id',
-          scrollContainer: dom.sheetBody,
+          scrollContainer: body,
           onReorder: (orderedShopIds) =>
             actions.onReorderShops(activeClient.id, orderedShopIds),
         });
@@ -2679,7 +2769,7 @@ export function createUI(actions) {
           itemSelector: '.client-manage-row[data-client-id]',
           handleSelector: '.drag-handle',
           idAttr: 'data-client-id',
-          scrollContainer: dom.sheetBody,
+          scrollContainer: body,
           onReorder: (orderedClientIds) => actions.onReorderClients(orderedClientIds),
         });
       }
@@ -3811,7 +3901,7 @@ export function createUI(actions) {
         itemSelector: '.category-order-row[data-cat-id]',
         handleSelector: '.drag-handle',
         idAttr: 'data-cat-id',
-        scrollContainer: dom.sheetBody,
+        scrollContainer: body,
         onReorder: (orderedCategoryIds) => {
           updatePositionBadges();
           actions.onReorderCategories(orderedCategoryIds);
@@ -3861,7 +3951,7 @@ export function createUI(actions) {
   function openResetSheet(state) {
     const unusedCount = getUnusedBaseCatalogItems(state).length;
 
-    openSheet('Daten zurücksetzen', (body, close) => {
+    openSheet('Daten zurücksetzen', (body, close, onClose) => {
       const backupBtn = el(
         'button',
         'btn btn-secondary btn-block',
@@ -3892,6 +3982,8 @@ export function createUI(actions) {
         }
         armedId = null;
       }
+
+      onClose(clearArm);
 
       const defs = [
         {
@@ -4055,7 +4147,7 @@ export function createUI(actions) {
       });
       body.appendChild(resetTriggerBtn);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v15)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v16)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4063,8 +4155,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v15`
-          : `Speicher: ${persistLabel} · v15`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v16`
+          : `Speicher: ${persistLabel} · v16`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -4082,8 +4174,24 @@ export function createUI(actions) {
     }
   }
 
+  function renderSearchOnly(state, viewState) {
+    syncSearchControls(viewState);
+    if (viewState.activeTab === 'list') {
+      renderSuggestions(state, viewState);
+    } else {
+      const resultsEl = dom.mainContent.querySelector('[data-catalog-results="true"]');
+      if (resultsEl) {
+        renderCatalogResultsInto(resultsEl, state, viewState);
+      } else {
+        renderCatalogView(state, viewState);
+      }
+    }
+  }
+
   return {
     render,
+    renderSearchOnly,
+    syncSearchControls,
     showSnackbar,
     hideSnackbar,
     showUpdateBanner,

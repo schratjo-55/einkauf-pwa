@@ -1136,36 +1136,6 @@ select:focus-visible {
   height: 14px;
 }
 
-.catalog-subline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.catalog-subline-note {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.client-override-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-primary);
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  flex-shrink: 0;
-}
-
 .quick-create-card {
   margin-top: 8px;
   width: 100%;
@@ -1444,12 +1414,6 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   font-variant-numeric: tabular-nums;
-}
-
-.tab-badge-muted {
-  background-color: var(--bg-elevated);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
 }
 
 /* --- Snackbar --- */
@@ -1733,14 +1697,6 @@ select:focus-visible {
   white-space: nowrap;
 }
 
-.assign-client-override-hint {
-  font-size: 12px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .assign-shop-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1957,13 +1913,6 @@ select:focus-visible {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
-}
-
-.form-row-inline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .segmented {
@@ -2451,6 +2400,19 @@ select:focus-visible {
   fill-opacity: 1;
   stroke: #ffffff;
   stroke-width: 1.8px;
+}
+
+.pv-error-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 14px;
+  pointer-events: none;
 }
 
 .pv-toolbar {
@@ -2984,6 +2946,21 @@ select:focus-visible {
   opacity: 0.48;
   cursor: default;
   pointer-events: none;
+}
+
+/* --- iOS Safari Standalone & Tastatur-Isolation (ohne Einfluss auf Android Chrome) --- */
+@supports (-webkit-touch-callout: none) {
+  .app-shell {
+    top: var(--app-offset-top, 0px);
+  }
+
+  .bottom-tabs {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .pv-toolbar {
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

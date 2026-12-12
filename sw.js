@@ -6,7 +6,7 @@
  * - Kontrollierte Update-Aktivierung über SKIP_WAITING-Message
  */
 
-const CACHE_NAME = 'einkaufsapp-shell-v15';
+const CACHE_NAME = 'einkaufsapp-shell-v16';
 
 const APP_SHELL_URLS = [
   './',
@@ -21,11 +21,22 @@ const APP_SHELL_URLS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/maskable-512.png',
+  './icons/apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_URLS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.all(
+        APP_SHELL_URLS.map(async (url) => {
+          const response = await fetch(new Request(url, { cache: 'reload' }));
+          if (!response || !response.ok) {
+            throw new Error(`Precache fehlgeschlagen für ${url} (${response?.status ?? 'network'})`);
+          }
+          await cache.put(url, response);
+        })
+      );
+    })
   );
 });
 
@@ -62,11 +73,12 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached =
-          (await cache.match(request)) || (await cache.match('./index.html'));
+          (await cache.match('./index.html')) || (await cache.match(request));
         const networkPromise = fetch(request)
           .then((response) => {
             if (response && response.ok && response.type === 'basic') {
               cache.put('./index.html', response.clone());
+              cache.put('./', response.clone());
             }
             return response;
           })
