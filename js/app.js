@@ -717,7 +717,28 @@ function registerServiceWorker() {
     });
 }
 
+function syncViewportHeight() {
+  const h = Math.round(
+    window.visualViewport ? window.visualViewport.height : window.innerHeight
+  );
+  if (h > 0) {
+    document.documentElement.style.setProperty('--app-height', `${h}px`);
+  }
+  window.scrollTo(0, 0);
+}
+
+function initViewportSync() {
+  syncViewportHeight();
+  window.addEventListener('resize', syncViewportHeight);
+  window.addEventListener('orientationchange', syncViewportHeight);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncViewportHeight);
+    window.visualViewport.addEventListener('scroll', () => window.scrollTo(0, 0));
+  }
+}
+
 async function bootstrap() {
+  initViewportSync();
   ui = createUI(actions);
   photoFileInput = document.getElementById('photo-file-input');
   backupFileInput = document.getElementById('backup-file-input');

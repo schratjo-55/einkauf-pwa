@@ -2823,6 +2823,9 @@ export function createUI(actions) {
         )
       );
       body.appendChild(m3Hint);
+
+      const versionFooter = el('div', 'menu-version-footer', 'Version v6');
+      body.appendChild(versionFooter);
     });
   }
 
