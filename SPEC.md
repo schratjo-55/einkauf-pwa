@@ -33,7 +33,7 @@ Die **EinkaufsApp** ist eine rein lokale, offline-fähige Android-PWA zum Erstel
 └── js/
     ├── categories.js          # 10 Laufweg-Kategorien, AT-Wörterbuch, Matching, Collator
     ├── store.js               # IndexedDB (appState + scanPhotos), State-Logik, Import/Export
-    ├── photoViewer.js         # Offline-Foto-Zettel: Canvas-Skalierung (1600 px), Zoom, Pan & Häkchen-Pins
+    ├── photoViewer.js         # Offline-Foto-Zettel: Canvas-Skalierung (1600 px), Zoom, Pan & rote Durchstreich-Linien
     ├── scanner.js             # Optionaler BYOK Gemini-2.5-Flash API-Client (M4)
     ├── ui.js                  # DOM-Rendering, Bottom-Sheets, Swipe-Gesten, Snackbar
     └── app.js                 # Bootstrap, Event-Orchestrierung, Wake Lock, SW-Registrierung
@@ -45,7 +45,7 @@ Die **EinkaufsApp** ist eine rein lokale, offline-fähige Android-PWA zum Erstel
 graph TD
     app["js/app.js (Orchestrator & Wake Lock)"] --> store["js/store.js (IndexedDB & State)"]
     app --> ui["js/ui.js (DOM, Gesten & Dialoge)"]
-    app --> photoViewer["js/photoViewer.js (Zoom & Häkchen-Pins)"]
+    app --> photoViewer["js/photoViewer.js (Zoom & Durchstreich-Linien)"]
     app --> scanner["js/scanner.js (Gemini API)"]
     app --> categories["js/categories.js (Kategorien & AT-Dict)"]
     store --> categories
@@ -76,8 +76,9 @@ Speichert echte, clientseitig auf max. **1600 px** längste Kante skalierte JPEG
 /**
  * @typedef {Object} PhotoMarker
  * @property {string} id // z. B. "mk_<uuid>"
- * @property {number} x  // Normalisierte X-Koordinate (0.0–1.0)
- * @property {number} y  // Normalisierte Y-Koordinate (0.0–1.0)
+ * @property {number} x  // Normalisierte X-Koordinate der Linienmitte (0.0–1.0, Enden geclampt auf 0.02–0.98)
+ * @property {number} y  // Normalisierte Y-Koordinate der Linienmitte (0.0–1.0)
+ * @property {number} w  // Normalisierte Linienbreite relativ zur Bildbreite (Default: 0.40, geclampt auf 0.12–0.92)
  *
  * @typedef {Object} ScanPhotoRecord
  * @property {string}        id         // z. B. "photo_<uuid>"
@@ -86,12 +87,12 @@ Speichert echte, clientseitig auf max. **1600 px** längste Kante skalierte JPEG
  * @property {Blob}          blob       // Skaliertes JPEG-Blob (image/jpeg, max. 1600 px, unverändert bei Markern)
  * @property {number}        width      // Breite in px (<= 1600)
  * @property {number}        height     // Höhe in px (<= 1600)
- * @property {PhotoMarker[]} markers    // Setzbare/verschiebbare Häkchen-Pins (sofort persistiert)
+ * @property {PhotoMarker[]} markers    // Verschiebbare & längenveränderbare rote Durchstreich-Linien (sofort persistiert)
  * @property {number}        createdAt  // Unix-Timestamp (ms)
  */
 ```
 
-- **Abwärtskompatibilität:** Bestehende Alt-Datensätze ohne `markers` (oder mit altem `strokes`-Feld) werden beim Laden fehlerfrei mit `markers: []` behandelt.
+- **Abwärtskompatibilität:** Bestehende ältere Marker `{ id, x, y }` ohne `w` werden von `normalizePhotoMarkers` fehlerfrei mit `w: 0.40` (und Rand-Clamping auf `0.02–0.98`) übernommen; Alt-Datensätze ohne `markers` (oder mit altem `strokes`-Feld) werden weiterhin fehlerfrei mit `markers: []` behandelt.
 
 - Anzeige im Vollbild-Viewer (`js/photoViewer.js`) über `URL.createObjectURL(blob)` mit sauberem `URL.revokeObjectURL(...)` beim Seitenwechsel und Schließen.
 - **Kaskaden-Bereinigung:** Werden ein Klient oder ein Geschäft gelöscht (oder die Einkaufsliste des Geschäfts geleert), werden alle zugehörigen `scanPhotos` sauber aus IndexedDB entfernt.
@@ -302,7 +303,7 @@ Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Gesch
 
 ## 8. Offline-Foto-Zettel & optionaler KI-Zettel-Scan
 
-### 8.1 Offline-Foto-Zettel mit Zoom & Häkchen-Pins (100 % lokal, ohne API)
+### 8.1 Offline-Foto-Zettel mit Zoom & roten Durchstreich-Linien (100 % lokal, ohne API)
 - **Kamera- & Galerie-Auswahl:** Ein `<input type="file" accept="image/*">` bewusst **ohne** starres `capture`-Attribut, damit Android Chrome sowohl direkte Kameraaufnahme als auch bereits empfangene Galerie-/WhatsApp-Fotos anbietet.
 - **Kamera-Button & Schnellzugriff:**
   - Sind für `(activeClientId, activeShopId)` noch keine Fotos gespeichert, öffnet ein Tap direkt die Foto-Auswahl und zeigt das gespeicherte Bild sofort im Vollbild-Viewer.
@@ -310,15 +311,17 @@ Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Gesch
 - **Clientseitige Skalierung (`js/photoViewer.js`):** EXIF-korrektes Laden via `createImageBitmap`, proportionale Canvas-Skalierung auf maximal **1600 px** längste Kante (kein Upscaling) und Speicherung als JPEG-`Blob` (`quality: 0.82`) in `scanPhotos`.
 - **Vollbild-Zettel-Viewer (`js/photoViewer.js`):**
   - **Zwei Modi in einhandbedienbarer Bottom-Toolbar:**
-    - **Lesen / Zoomen (Standard beim Öffnen):** Pinch-to-Zoom (2 Finger, `1×`–`4×`), Doppeltipp (`1×` ↔ `2,5×`) und flüssiges 1-Finger-Panning ohne versehentliche Marker.
-    - **Abhaken (Häkchen-Pins):**
-      - 2-Finger-Pinch-to-Zoom und 2-Finger-Panning bleiben aktiv, damit ohne Moduswechsel nachgezoomt werden kann.
-      - **1-Finger-Tap auf freie Bildfläche:** Setzt einen runden grünen Häkchen-Pin (`#34d399`, weißes `✓`, feiner dunkler Kontrastrand) an der exakt umgerechneten Bildkoordinate (`0.0–1.0`).
-      - **1-Finger-Drag auf vorhandenem Pin** (Touch-Greifradius mind. `22 px` in Bildschirmkoordinaten, Drag-Schwelle `> 6 px`): Verschiebt den Pin flüssig und exakt auf die Zielzeile (mit Fokus-Ring & Clamping auf `0.0–1.0`).
-      - **Kurzer 1-Finger-Tap (`≤ 6 px`) auf vorhandenem Pin:** Entfernt genau diesen Pin.
-      - **Proportionale Darstellung:** Pins skalieren proportional zum Bild (~4,5 % der Bildbreite, sauber geclampt auf `14–34 px` Basisdurchmesser), sodass sie auf vollen Zetteln nicht überdecken und beim Hineinzoomen präzise zur Zeilenhöhe passen.
-  - **Persistenz:** Alle Marker werden als normalisierte Koordinaten (`0.0`–`1.0`) sofort nach jeder Änderung (Setzen, Verschieben, Entfernen, Leeren) seriell über `photoWriteQueue` in IndexedDB gespeichert; das Original-`Blob` bleibt unverändert.
-  - **Aktionen:** Rückgängig (stellt vorherigen `markers`-Snapshot für Setzen, Verschieben, Löschen & Leeren wieder her), Alle entfernen (2-Tap-Bestätigung), `+ Foto`, Foto löschen (2-Tap-Bestätigung), Seiten-Navigation (`1 / 2`) bei mehreren Fotos sowie striktes `URL.revokeObjectURL(...)` beim Schließen/Wechseln.
+    - **Lesen / Zoomen (Standard beim Öffnen):** Pinch-to-Zoom (2 Finger, `1×`–`4×`), Doppeltipp (`1×` ↔ `2,5×`) und flüssiges 1-Finger-Panning ohne versehentliche Markierungen.
+    - **Durchstreichen (vektor-scharfe rote SVG-Linien):**
+      - 2-Finger-Pinch-to-Zoom und 2-Finger-Panning bleiben jederzeit aktiv und brechen laufende 1-Finger-Gesten sauber ab.
+      - **Darstellung:** Horizontale, vektor-scharfe SVG-Linie mit abgerundeten Enden (`stroke-linecap="round"`), Farbe `#ef4444` bei ~88 % Deckkraft (Text bleibt lesbar), dunkler Kontrastrand (`rgba(0, 0, 0, 0.55)`), proportionale Strichstärke (~1,0 % der Bildbreite, in Basis-SVG-Einheiten auf `3–6 px` geclampt) sowie dezente Endpunkte (plus Fokus-Glow beim Ziehen/Resizen).
+      - **1-Finger-Tap auf freie Bildfläche:** Setzt eine neue rote Durchstreich-Linie mit Standardbreite `0.40` zentriert auf die exakt umgerechnete Bildkoordinate (`x` automatisch so geclampt, dass die Linie innerhalb `0.02–0.98` bleibt).
+      - **Hit-Testing:** Großzügige Touch-Trefferzone entlang der gesamten Linie (`>= 24 px` vertikaler Radius in Bildschirmkoordinaten).
+      - **1-Finger-Drag im mittleren Bereich (`> 6 px`):** Verschiebt die gesamte Linie flüssig mit Rand-Clamping innerhalb des Bildes (`0.02–0.98`).
+      - **1-Finger-Drag an den äußeren Enden (`~18 px` Bildschirmradius um linkes/rechtes Ende, aktiv ab `>= 72 px` Bildschirmlänge):** Verändert die Linienlänge (`w` zwischen `0.12` und `0.92`) unter Verankerung des gegenüberliegenden Endes.
+      - **Kurzer 1-Finger-Tap (`<= 6 px`) auf bestehender Linie:** Entfernt genau diese Linie.
+  - **Persistenz:** Alle Marker `{ id, x, y, w }` werden sofort nach jeder Änderung (Setzen, Verschieben, Länge ändern, Entfernen, Leeren) seriell über `photoWriteQueue` (`updateScanPhotoMarkers`) in IndexedDB gespeichert; das Original-`Blob` bleibt unverändert.
+  - **Aktionen:** Rückgängig (stellt vorherigen `markers`-Snapshot für Setzen, Verschieben, Länge ändern, Entfernen & Leeren wieder her), Alle entfernen (2-Tap-Bestätigung), `+ Foto`, Foto löschen (2-Tap-Bestätigung), Seiten-Navigation (`1 / 2`) bei mehreren Fotos sowie striktes `URL.revokeObjectURL(...)` beim Schließen/Wechseln.
 
 ### 8.2 Optionaler KI-Zettel-Scan (BYOK mit Gemini 2.5 Flash — M4)
 Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI als Text auslesen“, sobald ein lokaler API-Key hinterlegt ist):
@@ -420,7 +423,7 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
   3. **Scrollbarer Inhaltsbereich:**
      - **Tab „Einkaufsliste“:** Offene Artikel des aktiven Klienten & Geschäfts gruppiert nach den 10 Kategorien in der individuellen Laufweg-Reihenfolge dieses Geschäfts (`getOrderedCategories(state, activeClientId, activeShopId)`, leere Kategorien ausgeblendet); darunter eigener Abschnitt **Ausverkauft** (`#f59e0b` hervorgehoben); ganz unten einklappbarer Abschnitt **Erledigt (N)** (gedimmt, durchgestrichen). Jede Kategorie-Überschrift trägt links ein dezentes `⋮⋮`-Griff-Icon (`touch-action: none` nur am Griff): Beim vertikalen Ziehen am Griff klappen die Artikellisten kompakt ein, sodass alle sichtbaren Kategorien übersichtlich umsortiert werden können; beim Loslassen wird die neue relative Ordnung gezielt in `activeShop.categoryOrder` eingepflegt (unsichtbare Kategorien behalten ihre relative Position). Jede Zeile zeigt Check-Button, Name + Notiz (Tap öffnet Detail-Sheet) und den Mengen-/Einheiten-Stepper (`–` `[Menge/Einheit]` `+`, z. B. `2`, `15 dag`, `250 g`, `0,5 kg`, `1 Pkg.`). Schrittweiten: Stück `±1`, `dag` `±5`, `g` `±50`, `kg`/`l` `±0.5`, `Pkg.` `±1` (`–` ist deaktiviert, sobald der nächste Schritt `<= 0` wäre). Ein Tap direkt auf die Mengenangabe öffnet ein kompaktes Mengen-/Einheiten-Sheet (`inputmode="decimal"` + Schnell-Chips `Stk.`, `dag`, `g`, `kg`, `Pkg.`, `l`).
        - **Direkter Abschluss-Button am unteren Listenende:** Sobald für den aktiven Klienten & das aktive Geschäft mindestens 1 Listen-Eintrag (offen, ausverkauft oder erledigt) oder mind. 1 Foto-Zettel vorhanden ist, erscheint ganz unten ein Vollbreiten-Button: bei noch offenen Artikeln als dezenter Sekundär-Button **„Einkauf abschließen“**, sobald `open === 0` als prominenter grüner Primär-Button mit Häkchen **„Einkauf fertig – Liste leeren“**. Erster Tap schaltet für 3 Sekunden in den Bestätigungszustand (**„Nochmal tippen zum Leeren“**); zweiter Tap leert die aktive `(clientId, shopId)`-Liste inkl. zugehöriger `scanPhotos` und zeigt die 4,5-s-Undo-Snackbar zur vollständigen Wiederherstellung.
-     - **Kompaktes `⋮`-Menü (scrollfrei auf 360×780):** Sektion „Verwalten“ mit kompakter 3-Spalten-Buttonreihe (`Klienten | Geschäfte (N) | Kategorien`), wobei **„Kategorien“** ein Bottom-Sheet mit klarem Bezug (`Laufweg: <Klient> · <Geschäft>`), allen 10 Kategorien, `⋮⋮`-Handles für sofortiges vertikales Umsortieren sowie den Aktionen **„Auf Standard zurücksetzen“** (löscht `activeShop.categoryOrder`) und **„Als Standard für alle übernehmen“** (kopiert in `settings.categoryOrder`) öffnet; Sektion „Daten & Import“ (`Bulk-Text-Import`, `JSON-Export | JSON-Import` und einzeiliger Hinweis „Foto-Zettel bleiben lokal am Gerät.“) sowie eine dezente einzeilige Status-Fußzeile (`Speicher: X,XX MB (persistiert) · v10`).
+     - **Kompaktes `⋮`-Menü (scrollfrei auf 360×780):** Sektion „Verwalten“ mit kompakter 3-Spalten-Buttonreihe (`Klienten | Geschäfte (N) | Kategorien`), wobei **„Kategorien“** ein Bottom-Sheet mit klarem Bezug (`Laufweg: <Klient> · <Geschäft>`), allen 10 Kategorien, `⋮⋮`-Handles für sofortiges vertikales Umsortieren sowie den Aktionen **„Auf Standard zurücksetzen“** (löscht `activeShop.categoryOrder`) und **„Als Standard für alle übernehmen“** (kopiert in `settings.categoryOrder`) öffnet; Sektion „Daten & Import“ (`Bulk-Text-Import`, `JSON-Export | JSON-Import` und einzeiliger Hinweis „Foto-Zettel bleiben lokal am Gerät.“) sowie eine dezente einzeilige Status-Fußzeile (`Speicher: X,XX MB (persistiert) · v11`).
      - **Tab „Auswahlliste“:** Dreistufige kuratierte Auswahlliste mit kompakter Scope-Leiste (Segmented Pills mit Artikelzähler) direkt über den horizontal scrollbaren Kategorie-Chips (in Reihenfolge von `getOrderedCategories(state, activeClientId, activeShopId)` hinter dem fixierten `Alle`-Chip, rechts fixierter `+ Neu`-Button; Android-sicherer Long-Press `280 ms`, `< 14 px` mit `{ passive: false } touchmove`-Guard auf einen Kategorie-Chip außer `Alle` aktiviert horizontales Drag & Drop und speichert gezielt in `activeShop.categoryOrder`, schnelles Wischen scrollt weiterhin flüssig):
        - Bei aktivem benanntem Geschäft (`activeShopId !== "shop_default"`): `<Geschäft> (N) | <Klient> (M) | Gesamt (K)`.
        - Bei aktivem Standard-Geschäft (`Allgemein` / `shop_default`): `<Klient> (M) | Gesamt (K)` (keine doppelte Anzeige).
@@ -466,7 +469,7 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
   - `lang: "de-AT"`, `display: "standalone"`, `orientation: "portrait"`, `background_color: "#111315"`, `theme_color: "#111315"`.
   - PNG-Icons (`./icons/icon-192.png` `any`, `./icons/icon-512.png` `any`, `./icons/maskable-512.png` `maskable`) sowie `apple-touch-icon` in `index.html`.
 - **`sw.js`:**
-  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v10`).
+  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v11`).
   - `install`: Precached alle vorhandenen App-Shell-Dateien relativ (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, alle `./js/*.js`, `./icons/*.png`). Kein automatisches `skipWaiting()`, damit laufende Sitzungen nicht mitten im Einkauf unterbrochen werden.
   - `activate`: Löscht veraltete Caches und übernimmt Kontrolle (`clients.claim()`).
   - **Update-Handling:** Erkennt `registration.waiting` / `updatefound` und zeigt in der App ein unaufdringliches Banner („Neue Version verfügbar – Aktualisieren“), das per Tap `SKIP_WAITING` an den wartenden Service Worker sendet und nach `controllerchange` sauber neu lädt.
@@ -480,7 +483,7 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
 
 - **`js/categories.js`:** `CATEGORIES`, `CATEGORY_MAP`, `CATEGORY_ORDER`, `DEFAULT_CATEGORY_ORDER`, `normalizeCategoryOrder(rawOrder)`, `mergeVisibleCategoryOrder(fullOrder, reorderedVisibleIds)`, `AT_COLLATOR`, `normalizeItemName(text)`, `categorizeItem(name, learnedCategories)`, `detectCategory(name, learnedCategories)`, `compareDeAT(a, b)`.
 - **`js/store.js`:** `init()`, `subscribe(fn)`, `getState()`, `getStorageInfo()`, `migrateState(loaded)` (v1/v2 → v3), Einheiten-Helfer (`UNITS`, `formatQty`, `stepQty`, `canDecreaseQty`, `parseDecimalQty`), Client- & Shop-Operationen (`setActiveClient`, `addClient`, `updateClient`, `deleteClient`, `applyReorderClients`, `reorderClients`, `getActiveShop`, `setActiveShop`, `addShop`, `renameShop`, `deleteShop`, `applyReorderShops`, `reorderShops`), Kategorie-Reihenfolge (`hasCustomShopCategoryOrder`, `getOrderedCategories`, `applyReorderCategories`, `reorderCategories`, `applyResetCategoryOrder`, `resetCategoryOrder`, `applySetGlobalCategoryOrder`, `setGlobalCategoryOrder`), Katalog- & Auswahllisten-Operationen (`ensureItemInSelection`, `getMergedCatalog`, `searchCatalog`, `addBaseItem`, `updateBaseItem`, `upsertClientOverride`, `resetClientOverride`, `addClientOnlyItem`, `applyDeleteBaseItem`, `applyDeleteClientItem`, `applyRestoreCatalogSnapshot`, `deleteBaseItem`, `deleteClientItem`, `restoreCatalogSnapshot`, `getCatalogItemId`, `getShopSelectionIdSet`, `getClientSelectionIdSet`, `isItemInClientSelection`, `isItemInShopSelection`, `isItemInActiveCuratedSelection`, `filterCatalogByScope`, `getCatalogScopeCounts`, `resolveDefaultCatalogScope`, `searchCatalogWithFallback`, `applyToggleClientSelection`, `applyToggleShopSelection`, `applyAddToSelection`, `toggleClientSelection`, `toggleShopSelection`, `addToSelection`, `getIndirectShopNamesForItem`, `applySelectionPickToggle`, `toggleSelectionPickItem`, `enterSelectionPickState`, `exitSelectionPickState`), Listen-Operationen (`getListForShop`, `addListItem`, `toggleCatalogItemInShop`, `updateListItem`, `setItemQty`, `setItemQtyAndUnit`, `stepListItemQty`, `setItemStatus`, `removeListItem`, `restoreListSnapshot`, `clearDoneItems`, `clearShoppingList`), `learnCategory(name, category)`, `updateSettings(partial)`, Backup & Bulk-Import (`formatBackupFilename`, `buildBackupPayload`, `exportBackupJson`, `parseAndValidateBackup`, `applyImportedState`, `parseBulkTextLines`, `resolveBulkImportContext`, `analyzeBulkImport`, `applyBulkImport`, `importBulkEntries`), Foto-Operationen (`saveScanPhoto`, `getScanPhotosForShop`, `getPhotoCountForShop`, `updateScanPhotoMarkers`, `deleteScanPhoto`, `deleteScanPhotosForShop`, `deleteScanPhotosForClient`, `normalizePhotoMarkers`, `normalizePhotoRecord`).
-- **`js/photoViewer.js`:** `preparePhotoBlob(file, maxDim = 1600, quality = 0.82)`, `computeScaledDimensions`, `computePinDiameterPx`, `clientToNormalized`, `isClientPointInsideLayer`, `clampPan`, `zoomAroundPoint`, `findMarkerAtClientPoint`, `addMarker`, `moveMarker`, `removeMarker`, `clearAllMarkers`, `pushMarkerHistory`, `popMarkerHistory`, `createPhotoViewer(options)`.
+- **`js/photoViewer.js`:** `preparePhotoBlob(file, maxDim = 1600, quality = 0.82)`, `computeScaledDimensions`, `clampLineWidth`, `clampLineCenterX`, `computeLineStrokePx`, `clientToNormalized`, `isClientPointInsideLayer`, `clampPan`, `zoomAroundPoint`, `hitTestLineMarker`, `findMarkerAtClientPoint`, `addMarker`, `moveMarker`, `resizeMarker`, `removeMarker`, `clearAllMarkers`, `pushMarkerHistory`, `popMarkerHistory`, `createPhotoViewer(options)`.
 - **`js/scanner.js`:** `prepareImageForScan(file, maxDim = 1280)`, `scanReceiptImage(base64Jpeg, apiKey, signal)`, `enrichScannedItems(rawItems, mergedCatalog, learnedCategories)`.
 - **`js/ui.js`:** Rendering-Funktionen für Header, Einkaufsliste (inkl. Kategorie-Griff-Drag), dreistufige Auswahlliste (Scope-Leiste, Kategorie-Long-Press-Drag, übergreifende Suche), Geschäfts-Chip-Leiste (Long-Press-Drag), Suchvorschläge, Bottom-Sheets (Klienten, Geschäfte inkl. Griff-Drag, Kategorien-Reihenfolge `openCategoriesSheet`, Artikel-Editor mit Akkordeon & Sticky-Speichern, Auswahllisten-Zuordnung `openAssignSelectionsSheet`, Einstellungen, Bulk-Import, Backup-Vorschau, Scan-Vorschau), Swipe-Binding, Undo-Snackbar, Update-Banner.
 - **`js/app.js`:** Initialisierung, Zustandsbindung (`store.subscribe` → `ui.render`), Aktion-Handler, Scan-Workflow, Wake-Lock-Controller, Service-Worker-Registrierung.
@@ -496,4 +499,4 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
 5. **Dreistufige kuratierte Auswahllisten (`Gesamt → Klient → Geschäft`), 1-Tap-Bestückungsmodus & kompakter Artikel-Dialog:** Aufgeräumte Katalog-Karten ohne Mengen-/Einheiten-Anzeige (offen auf aktiver Liste zeigt einheitlich nur kompakten grünen `✓`-Kreis), Scope-Leiste mit Zählern und automatischem Fallback (`<Geschäft> → <Klient> → Gesamt`), schneller 1-Tap-Bestückungsmodus (`selectionPickMode`) in Blau/Indigo (`#60a5fa`) über „Artikel aus Gesamt zuordnen“ / `+ Aus Gesamt` (inkl. `via <Geschäft>`-Hinweis bei Ziel Klient, ohne Änderung an `shoppingLists`), übergreifende Suche mit Trennzeile „Weitere Treffer im Gesamtkatalog“; 1-Tap im Normalmodus toggelt aktiv/entfernt auf der heutigen Einkaufsliste (mit 4,5-s-Undo-Snackbar); `≡+` öffnet „Auswahllisten zuordnen“ für `Allgemein (Klient)` und benannte Geschäfte mit Live-Persistenz und Sticky-Footer; Katalog-Löschen per 2-Tap inkl. `selectionIds`-Kaskade + 4,5-s-Undo-Snackbar; kompakter „Neuer Katalog-Artikel“-Dialog mit Live-Auto-Kategorisierung (`detectCategory`), Checkbox „In Auswahlliste aufnehmen“, zugeklapptem Optionen-Akkordeon, Enter-zum-Speichern und Sticky-Speichern-Button.
 6. **Einheiten & Dezimalmengen:** `unit` (`""`, `"dag"`, `"g"`, `"kg"`, `"Pkg."`, `"l"`) mit einheitsabhängigen Schrittweiten (`±1`, `±5`, `±50`, `±0.5`, `±1`) und Direkt-Eingabe per Tap auf die Mengenangabe.
 7. **Geschäfts-Listen pro Klient:** `shops` + `activeShopId` je Klient (Standard/Migration: „Allgemein“), Chip-Leiste unter dem Header mit Schnellvorschlägen und Freitext; verlustfreie v1→v2 Migration in IndexedDB.
-8. **Offline-Foto-Zettel:** 100 % lokal in `scanPhotos` je `(clientId, shopId)` (max. 1600 px JPEG, Qualität `0.82`, mehrere Seiten möglich) mit Vollbild-Viewer (`js/photoViewer.js`, Modi *Lesen/Zoomen* & *Abhaken* mit setzbaren/verschiebbaren Häkchen-Pins in `#34d399`, normalisierte `0.0–1.0`-Koordinaten, Snapshot-Undo, Kaskaden-Löschung bei Klienten-/Geschäfts-Löschung).
+8. **Offline-Foto-Zettel:** 100 % lokal in `scanPhotos` je `(clientId, shopId)` (max. 1600 px JPEG, Qualität `0.82`, mehrere Seiten möglich) mit Vollbild-Viewer (`js/photoViewer.js`, Modi *Lesen/Zoomen* & *Durchstreichen* mit vektor-scharfen roten SVG-Durchstreich-Linien in `#ef4444` bei ~88 % Deckkraft + Kontrastrand, `{ id, x, y, w }` mit Default `w: 0.40` & Endpunkt-Resize `0.12–0.92`, Snapshot-Undo, Abwärtskompatibilität für alte Marker/Strokes, Kaskaden-Löschung bei Klienten-/Geschäfts-Löschung).

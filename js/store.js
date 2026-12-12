@@ -600,10 +600,29 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
 
 // --- Pure Foto-Zettel- & Kaskaden-Helfer ---
 
+export const PHOTO_LINE_DEFAULT_WIDTH = 0.4;
+export const PHOTO_LINE_MIN_WIDTH = 0.12;
+export const PHOTO_LINE_MAX_WIDTH = 0.92;
+export const PHOTO_LINE_MARGIN_X = 0.02;
+
 function clamp01(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0;
   return Math.min(1, Math.max(0, n));
+}
+
+function clampPhotoLineWidth(val) {
+  if (val === undefined || val === null) return PHOTO_LINE_DEFAULT_WIDTH;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return PHOTO_LINE_DEFAULT_WIDTH;
+  return Math.min(PHOTO_LINE_MAX_WIDTH, Math.max(PHOTO_LINE_MIN_WIDTH, n));
+}
+
+function clampPhotoLineCenterX(x, w) {
+  const half = w / 2;
+  const minX = PHOTO_LINE_MARGIN_X + half;
+  const maxX = 1 - PHOTO_LINE_MARGIN_X - half;
+  return Math.min(maxX, Math.max(minX, clamp01(x)));
 }
 
 export function normalizePhotoMarkers(markers) {
@@ -614,10 +633,12 @@ export function normalizePhotoMarkers(markers) {
     if (!Number.isFinite(Number(m.x)) || !Number.isFinite(Number(m.y))) continue;
     const id =
       typeof m.id === 'string' && m.id.trim().length > 0 ? m.id.trim() : createId('mk');
+    const w = clampPhotoLineWidth(m.w);
     result.push({
       id,
-      x: clamp01(m.x),
+      x: clampPhotoLineCenterX(m.x, w),
       y: clamp01(m.y),
+      w,
     });
   }
   return result;

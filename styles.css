@@ -2414,36 +2414,36 @@ select:focus-visible {
   -webkit-user-drag: none;
 }
 
-.pv-marker-layer {
+.pv-marker-svg {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
   pointer-events: none;
 }
 
-.pv-pin {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background-color: #34d399;
-  color: #ffffff;
-  border: 1.5px solid rgba(11, 13, 14, 0.88);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.1s ease, box-shadow 0.1s ease;
+.pv-strike-cap {
+  fill: #ef4444;
+  fill-opacity: 0.92;
+  stroke: rgba(0, 0, 0, 0.55);
+  stroke-width: 1.2px;
 }
 
-.pv-pin-check-svg {
-  width: 68%;
-  height: 68%;
-  display: block;
+.pv-strike-group.is-dragging {
+  filter: drop-shadow(0 0 5px rgba(239, 68, 68, 0.9));
 }
 
-.pv-pin.is-dragging {
-  transform: translate(-50%, -50%) scale(1.22);
-  box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.42), 0 4px 14px rgba(0, 0, 0, 0.72);
-  z-index: 3;
+.pv-strike-group.is-dragging .pv-strike-line {
+  stroke-opacity: 1;
+}
+
+.pv-strike-group.is-resizing-left .pv-strike-cap-left,
+.pv-strike-group.is-resizing-right .pv-strike-cap-right {
+  fill: #f87171;
+  fill-opacity: 1;
+  stroke: #ffffff;
+  stroke-width: 1.8px;
 }
 
 .pv-toolbar {
@@ -2484,6 +2484,12 @@ select:focus-visible {
   background-color: var(--accent-primary-tint);
   color: var(--accent-primary);
   box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.45);
+}
+
+.pv-mode-btn.is-active.is-strike {
+  background-color: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.48);
 }
 
 .pv-action-row {

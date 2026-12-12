@@ -2,8 +2,8 @@
  * Offline-Foto-Zettel-Viewer (100 % lokal):
  * - Clientseitige Canvas-Skalierung (max. 1600 px JPEG, Qualität 0.82)
  * - Vollbild-Viewer mit Pinch-to-Zoom (1x–4x), Doppeltipp (1x <-> 2.5x), Panning
- * - Setzbare & verschiebbare Häkchen-Pins (#34d399, weißes ✓, normalisierte 0.0–1.0 Koordinaten)
- * - Snapshot-Undo für Setzen, Verschieben, Entfernen & Leeren
+ * - Vektor-scharfe, verschiebbare & längenveränderbare rote SVG-Durchstreich-Linien (#ef4444, ~88 % Deckkraft)
+ * - Snapshot-Undo für Setzen, Verschieben, Länge ändern, Entfernen & Leeren
  * - Sauberes URL.revokeObjectURL(...) beim Seitenwechsel & Schließen
  */
 
@@ -13,11 +13,17 @@ export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 4;
 export const DOUBLE_TAP_ZOOM = 2.5;
 
-export const PIN_WIDTH_RATIO = 0.045;
-export const PIN_MIN_PX = 14;
-export const PIN_MAX_PX = 34;
-export const PIN_HIT_RADIUS_PX = 22;
-export const PIN_DRAG_THRESHOLD_PX = 6;
+export const LINE_DEFAULT_WIDTH = 0.4;
+export const LINE_MIN_WIDTH = 0.12;
+export const LINE_MAX_WIDTH = 0.92;
+export const LINE_MARGIN_X = 0.02;
+export const LINE_STROKE_WIDTH_RATIO = 0.01;
+export const LINE_STROKE_MIN_PX = 3;
+export const LINE_STROKE_MAX_PX = 6;
+export const LINE_HIT_RADIUS_Y_PX = 24;
+export const LINE_END_HANDLE_RADIUS_PX = 18;
+export const LINE_MIN_RESIZE_SCREEN_PX = 72;
+export const LINE_DRAG_THRESHOLD_PX = 6;
 export const MAX_UNDO_DEPTH = 50;
 
 // --- Pure, in Node testbare Geometrie-, Hit-Testing-, Marker- & Undo-Funktionen ---
@@ -49,9 +55,24 @@ export function computeScaledDimensions(srcWidth, srcHeight, maxDim = MAX_PHOTO_
   };
 }
 
-export function computePinDiameterPx(baseImageWidth) {
+export function clampLineWidth(val) {
+  if (val === undefined || val === null) return LINE_DEFAULT_WIDTH;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return LINE_DEFAULT_WIDTH;
+  return Math.min(LINE_MAX_WIDTH, Math.max(LINE_MIN_WIDTH, n));
+}
+
+export function clampLineCenterX(x, w = LINE_DEFAULT_WIDTH) {
+  const width = clampLineWidth(w);
+  const half = width / 2;
+  const minX = LINE_MARGIN_X + half;
+  const maxX = 1 - LINE_MARGIN_X - half;
+  return Math.min(maxX, Math.max(minX, clamp01(x)));
+}
+
+export function computeLineStrokePx(baseImageWidth) {
   const w = Math.max(1, Number(baseImageWidth) || 1);
-  return Math.min(PIN_MAX_PX, Math.max(PIN_MIN_PX, w * PIN_WIDTH_RATIO));
+  return Math.min(LINE_STROKE_MAX_PX, Math.max(LINE_STROKE_MIN_PX, w * LINE_STROKE_WIDTH_RATIO));
 }
 
 export function isClientPointInsideLayer(clientX, clientY, layerRect, tolerance = 0.015) {
@@ -116,52 +137,148 @@ export function zoomAroundPoint(view, targetScale, focalX, focalY, baseW, baseH,
 }
 
 /**
- * Hit-Testing in Bildschirmkoordinaten: findet den nächstgelegenen Pin innerhalb hitRadiusPx.
+ * Hit-Testing für horizontale Durchstreich-Linien in Bildschirmkoordinaten:
+ * - Trefferzone entlang der gesamten Linie (mind. hitRadiusY = 24 px vertikal)
+ * - Endpunkt-Treffer ('left' | 'right') innerhalb endHandleRadius = 18 px,
+ *   aktiv erst ab mindestens minResizeScreenPx = 72 px Bildschirmlänge.
+ * Gibt { marker, hitPart: 'body' | 'left' | 'right', dist } oder null zurück.
  */
-export function findMarkerAtClientPoint(
+export function hitTestLineMarker(
   markers,
   clientX,
   clientY,
   layerRect,
-  hitRadiusPx = PIN_HIT_RADIUS_PX
+  {
+    hitRadiusY = LINE_HIT_RADIUS_Y_PX,
+    endHandleRadius = LINE_END_HANDLE_RADIUS_PX,
+    minResizeScreenPx = LINE_MIN_RESIZE_SCREEN_PX,
+  } = {}
 ) {
   if (!Array.isArray(markers) || !layerRect || layerRect.width <= 0 || layerRect.height <= 0) {
     return null;
   }
+
   let best = null;
   let bestDist = Infinity;
 
   for (const m of markers) {
     if (!m) continue;
-    const px = layerRect.left + m.x * layerRect.width;
+    const wNorm = clampLineWidth(m.w);
+    const x1 = layerRect.left + (m.x - wNorm / 2) * layerRect.width;
+    const x2 = layerRect.left + (m.x + wNorm / 2) * layerRect.width;
     const py = layerRect.top + m.y * layerRect.height;
-    const dist = Math.hypot(clientX - px, clientY - py);
-    if (dist <= hitRadiusPx && dist < bestDist) {
-      bestDist = dist;
-      best = m;
+    const screenLen = x2 - x1;
+
+    const clampedX = Math.min(x2, Math.max(x1, clientX));
+    const dxSeg = Math.abs(clientX - clampedX);
+    const dy = Math.abs(clientY - py);
+    const distToSeg = Math.hypot(dxSeg, dy);
+
+    const isHit = (dxSeg === 0 && dy <= hitRadiusY) || distToSeg <= endHandleRadius;
+    if (!isHit) continue;
+
+    let hitPart = 'body';
+    if (screenLen >= minResizeScreenPx) {
+      const distLeft = Math.hypot(clientX - x1, clientY - py);
+      const distRight = Math.hypot(clientX - x2, clientY - py);
+      if (distLeft <= endHandleRadius && distLeft <= distRight) {
+        hitPart = 'left';
+      } else if (distRight <= endHandleRadius) {
+        hitPart = 'right';
+      }
+    }
+
+    if (distToSeg < bestDist) {
+      bestDist = distToSeg;
+      best = { marker: m, hitPart, dist: distToSeg };
     }
   }
+
   return best;
 }
 
-export function addMarker(markers, point, id = createMarkerId()) {
+export function findMarkerAtClientPoint(
+  markers,
+  clientX,
+  clientY,
+  layerRect,
+  hitRadiusY = LINE_HIT_RADIUS_Y_PX
+) {
+  const hit = hitTestLineMarker(markers, clientX, clientY, layerRect, { hitRadiusY });
+  return hit ? hit.marker : null;
+}
+
+export function addMarker(markers, point, id = createMarkerId(), w = LINE_DEFAULT_WIDTH) {
   const list = Array.isArray(markers) ? markers : [];
   if (!point) return [...list];
+  const width = clampLineWidth(w);
   return [
     ...list,
     {
       id,
-      x: clamp01(point.x),
+      x: clampLineCenterX(point.x, width),
       y: clamp01(point.y),
+      w: width,
     },
   ];
 }
 
 export function moveMarker(markers, markerId, point) {
-  if (!Array.isArray(markers) || !markerId || !point) return Array.isArray(markers) ? [...markers] : [];
-  const nx = clamp01(point.x);
+  if (!Array.isArray(markers) || !markerId || !point) {
+    return Array.isArray(markers) ? [...markers] : [];
+  }
   const ny = clamp01(point.y);
-  return markers.map((m) => (m.id === markerId ? { ...m, x: nx, y: ny } : m));
+  return markers.map((m) => {
+    if (m.id !== markerId) return m;
+    const width = clampLineWidth(m.w);
+    return {
+      ...m,
+      x: clampLineCenterX(point.x, width),
+      y: ny,
+      w: width,
+    };
+  });
+}
+
+/**
+ * Verändert die Linienbreite w (0.12–0.92) durch Ziehen am linken oder rechten Ende,
+ * während das gegenüberliegende Ende fest verankert bleibt (innerhalb 0.02–0.98).
+ */
+export function resizeMarker(markers, markerId, edge, edgeNormX) {
+  if (!Array.isArray(markers) || !markerId || (edge !== 'left' && edge !== 'right')) {
+    return Array.isArray(markers) ? [...markers] : [];
+  }
+  const rawX = clamp01(edgeNormX);
+  return markers.map((m) => {
+    if (m.id !== markerId) return m;
+    const oldW = clampLineWidth(m.w);
+    const oldLeft = m.x - oldW / 2;
+    const oldRight = m.x + oldW / 2;
+
+    if (edge === 'left') {
+      const anchorRight = Math.min(
+        1 - LINE_MARGIN_X,
+        Math.max(LINE_MARGIN_X + LINE_MIN_WIDTH, oldRight)
+      );
+      const minLeft = Math.max(LINE_MARGIN_X, anchorRight - LINE_MAX_WIDTH);
+      const maxLeft = anchorRight - LINE_MIN_WIDTH;
+      const newLeft = Math.min(maxLeft, Math.max(minLeft, rawX));
+      const newW = anchorRight - newLeft;
+      const newX = (newLeft + anchorRight) / 2;
+      return { ...m, x: newX, w: newW };
+    }
+
+    const anchorLeft = Math.max(
+      LINE_MARGIN_X,
+      Math.min(1 - LINE_MARGIN_X - LINE_MIN_WIDTH, oldLeft)
+    );
+    const minRight = anchorLeft + LINE_MIN_WIDTH;
+    const maxRight = Math.min(1 - LINE_MARGIN_X, anchorLeft + LINE_MAX_WIDTH);
+    const newRight = Math.min(maxRight, Math.max(minRight, rawX));
+    const newW = newRight - anchorLeft;
+    const newX = (anchorLeft + newRight) / 2;
+    return { ...m, x: newX, w: newW };
+  });
 }
 
 export function removeMarker(markers, markerId) {
@@ -175,7 +292,15 @@ export function clearAllMarkers() {
 
 function cloneMarkers(markers) {
   if (!Array.isArray(markers)) return [];
-  return markers.map((m) => ({ id: m.id, x: m.x, y: m.y }));
+  return markers.map((m) => {
+    const w = clampLineWidth(m.w);
+    return {
+      id: m.id,
+      x: clampLineCenterX(m.x, w),
+      y: clamp01(m.y),
+      w,
+    };
+  });
 }
 
 export function pushMarkerHistory(historyStack, previousMarkers, maxDepth = MAX_UNDO_DEPTH) {
@@ -311,18 +436,12 @@ const PV_ICONS = {
       { tag: 'circle', cx: '11', cy: '11', r: '6.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' },
       { d: 'M20 20l-4-4M11 8v6M8 11h6', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' },
     ]),
-  checkCircle: () =>
+  strike: () =>
     svgIcon([
-      { tag: 'circle', cx: '12', cy: '12', r: '8.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' },
-      { d: 'M8.5 12.5l2.5 2.5 4.8-5.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      { d: 'M4 12h16', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.6', 'stroke-linecap': 'round' },
+      { tag: 'circle', cx: '4.5', cy: '12', r: '1.8', fill: 'currentColor' },
+      { tag: 'circle', cx: '19.5', cy: '12', r: '1.8', fill: 'currentColor' },
     ]),
-  pinCheck: () =>
-    svgIcon(
-      [
-        { d: 'M5.5 12.5l4.2 4.2L18.8 7.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '3.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
-      ],
-      'pv-pin-check-svg'
-    ),
   undo: () =>
     svgIcon([
       { d: 'M9 7H4v5M4 12a8 8 0 1 1 2.3 5.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
@@ -370,7 +489,7 @@ export function createPhotoViewer({
   let stageH = 0;
   let baseW = 0;
   let baseH = 0;
-  let pinDiameter = 18;
+  let strokeWidth = 4;
   let view = { scale: 1, tx: 0, ty: 0 };
 
   // Confirmation states
@@ -454,25 +573,78 @@ export function createPhotoViewer({
     }
   }
 
+  function updateStrikeGroupGeometry(groupEl, marker) {
+    if (!groupEl || !marker || baseW <= 0 || baseH <= 0) return;
+    const w = clampLineWidth(marker.w);
+    const x1 = (marker.x - w / 2) * baseW;
+    const x2 = (marker.x + w / 2) * baseW;
+    const cy = marker.y * baseH;
+
+    const outline = groupEl.querySelector('.pv-strike-outline');
+    const mainLine = groupEl.querySelector('.pv-strike-line');
+    const capLeft = groupEl.querySelector('.pv-strike-cap-left');
+    const capRight = groupEl.querySelector('.pv-strike-cap-right');
+
+    for (const line of [outline, mainLine]) {
+      if (!line) continue;
+      line.setAttribute('x1', x1.toFixed(2));
+      line.setAttribute('x2', x2.toFixed(2));
+      line.setAttribute('y1', cy.toFixed(2));
+      line.setAttribute('y2', cy.toFixed(2));
+    }
+    if (capLeft) {
+      capLeft.setAttribute('cx', x1.toFixed(2));
+      capLeft.setAttribute('cy', cy.toFixed(2));
+    }
+    if (capRight) {
+      capRight.setAttribute('cx', x2.toFixed(2));
+      capRight.setAttribute('cy', cy.toFixed(2));
+    }
+  }
+
   function renderMarkers() {
     const photo = getCurrentPhoto();
-    if (!photo || !dom?.markerLayer) return;
+    if (!photo || !dom?.markerSvg || baseW <= 0 || baseH <= 0) return;
+
+    dom.markerSvg.setAttribute('viewBox', `0 0 ${baseW.toFixed(2)} ${baseH.toFixed(2)}`);
 
     const frag = document.createDocumentFragment();
-    const sizeStr = `${pinDiameter.toFixed(1)}px`;
+    const outlineWidth = (strokeWidth + 2.4).toFixed(2);
+    const lineWidthStr = strokeWidth.toFixed(2);
+    const capRadius = (strokeWidth * 0.62).toFixed(2);
 
     for (const marker of photo.markers || []) {
-      const pin = el('div', 'pv-pin');
-      pin.dataset.markerId = marker.id;
-      pin.style.left = `${marker.x * 100}%`;
-      pin.style.top = `${marker.y * 100}%`;
-      pin.style.width = sizeStr;
-      pin.style.height = sizeStr;
-      pin.appendChild(PV_ICONS.pinCheck());
-      frag.appendChild(pin);
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.setAttribute('class', 'pv-strike-group');
+      g.dataset.markerId = marker.id;
+
+      const outline = document.createElementNS(SVG_NS, 'line');
+      outline.setAttribute('class', 'pv-strike-outline');
+      outline.setAttribute('stroke', 'rgba(0, 0, 0, 0.55)');
+      outline.setAttribute('stroke-width', outlineWidth);
+      outline.setAttribute('stroke-linecap', 'round');
+
+      const mainLine = document.createElementNS(SVG_NS, 'line');
+      mainLine.setAttribute('class', 'pv-strike-line');
+      mainLine.setAttribute('stroke', '#ef4444');
+      mainLine.setAttribute('stroke-opacity', '0.88');
+      mainLine.setAttribute('stroke-width', lineWidthStr);
+      mainLine.setAttribute('stroke-linecap', 'round');
+
+      const capLeft = document.createElementNS(SVG_NS, 'circle');
+      capLeft.setAttribute('class', 'pv-strike-cap pv-strike-cap-left');
+      capLeft.setAttribute('r', capRadius);
+
+      const capRight = document.createElementNS(SVG_NS, 'circle');
+      capRight.setAttribute('class', 'pv-strike-cap pv-strike-cap-right');
+      capRight.setAttribute('r', capRadius);
+
+      g.append(outline, mainLine, capLeft, capRight);
+      updateStrikeGroupGeometry(g, marker);
+      frag.appendChild(g);
     }
 
-    dom.markerLayer.replaceChildren(frag);
+    dom.markerSvg.replaceChildren(frag);
   }
 
   function fitStageAndReset(animate = false) {
@@ -486,7 +658,7 @@ export function createPhotoViewer({
     const fitScale = Math.min(stageW / photo.width, stageH / photo.height);
     baseW = photo.width * fitScale;
     baseH = photo.height * fitScale;
-    pinDiameter = computePinDiameterPx(baseW);
+    strokeWidth = computeLineStrokePx(baseW);
 
     dom.layer.style.width = `${baseW}px`;
     dom.layer.style.height = `${baseH}px`;
@@ -529,14 +701,13 @@ export function createPhotoViewer({
 
   function cancelMarkSession() {
     if (!markSession) return;
-    if (markSession.isDragging && markSession.hitMarker && markSession.originalPos && dom?.markerLayer) {
-      const pinEl = dom.markerLayer.querySelector(
+    if (markSession.isDragging && markSession.hitMarker && markSession.originalMarker && dom?.markerSvg) {
+      const groupEl = dom.markerSvg.querySelector(
         `[data-marker-id="${CSS.escape(markSession.hitMarker.id)}"]`
       );
-      if (pinEl) {
-        pinEl.classList.remove('is-dragging');
-        pinEl.style.left = `${markSession.originalPos.x * 100}%`;
-        pinEl.style.top = `${markSession.originalPos.y * 100}%`;
+      if (groupEl) {
+        groupEl.classList.remove('is-dragging', 'is-resizing-left', 'is-resizing-right');
+        updateStrikeGroupGeometry(groupEl, markSession.originalMarker);
       }
     }
     markSession = null;
@@ -576,7 +747,7 @@ export function createPhotoViewer({
     const fitScale = Math.min(stageW / photo.width, stageH / photo.height);
     baseW = photo.width * fitScale;
     baseH = photo.height * fitScale;
-    pinDiameter = computePinDiameterPx(baseW);
+    strokeWidth = computeLineStrokePx(baseW);
     dom.layer.style.width = `${baseW}px`;
     dom.layer.style.height = `${baseH}px`;
 
@@ -641,9 +812,10 @@ export function createPhotoViewer({
     const img = el('img', 'pv-image');
     img.alt = 'Einkaufszettel';
     img.draggable = false;
-    const markerLayer = el('div', 'pv-marker-layer');
-    markerLayer.setAttribute('aria-hidden', 'true');
-    layer.append(img, markerLayer);
+    const markerSvg = document.createElementNS(SVG_NS, 'svg');
+    markerSvg.setAttribute('class', 'pv-marker-svg');
+    markerSvg.setAttribute('aria-hidden', 'true');
+    layer.append(img, markerSvg);
     stage.appendChild(layer);
 
     // Bottom Toolbar (einhandbedienbar)
@@ -660,9 +832,9 @@ export function createPhotoViewer({
       updateToolbarState();
     });
 
-    const markBtn = el('button', 'pv-mode-btn');
+    const markBtn = el('button', 'pv-mode-btn is-strike');
     markBtn.type = 'button';
-    markBtn.append(PV_ICONS.checkCircle(), el('span', '', 'Abhaken'));
+    markBtn.append(PV_ICONS.strike(), el('span', '', 'Durchstreichen'));
     markBtn.addEventListener('click', () => {
       mode = 'mark';
       clearArmed();
@@ -746,7 +918,7 @@ export function createPhotoViewer({
       stage,
       layer,
       img,
-      markerLayer,
+      markerSvg,
       readBtn,
       markBtn,
       undoBtn,
@@ -804,24 +976,23 @@ export function createPhotoViewer({
           const photo = getCurrentPhoto();
           if (!photo) return;
           const layerRect = dom.layer.getBoundingClientRect();
-          const effectiveHitRadius = Math.max(
-            PIN_HIT_RADIUS_PX,
-            (pinDiameter * view.scale) / 2 + 4
-          );
-          const hitMarker = findMarkerAtClientPoint(
-            photo.markers,
-            e.clientX,
-            e.clientY,
-            layerRect,
-            effectiveHitRadius
-          );
+          const hit = hitTestLineMarker(photo.markers, e.clientX, e.clientY, layerRect);
+          const hitMarker = hit ? hit.marker : null;
+          const startNorm = clientToNormalized(e.clientX, e.clientY, layerRect);
           markSession = {
             pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
             hitMarker,
-            originalPos: hitMarker ? { x: hitMarker.x, y: hitMarker.y } : null,
-            livePos: hitMarker ? { x: hitMarker.x, y: hitMarker.y } : null,
+            hitPart: hit ? hit.hitPart : null,
+            originalMarker: hitMarker
+              ? { id: hitMarker.id, x: hitMarker.x, y: hitMarker.y, w: clampLineWidth(hitMarker.w) }
+              : null,
+            liveMarker: hitMarker
+              ? { id: hitMarker.id, x: hitMarker.x, y: hitMarker.y, w: clampLineWidth(hitMarker.w) }
+              : null,
+            offsetX: hitMarker && startNorm ? hitMarker.x - startNorm.x : 0,
+            offsetY: hitMarker && startNorm ? hitMarker.y - startNorm.y : 0,
             isDragging: false,
             movedOverThreshold: false,
           };
@@ -867,26 +1038,48 @@ export function createPhotoViewer({
 
       if (activePointers.size === 1 && !wasPinching) {
         const distFromStart = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY);
-        if (distFromStart > PIN_DRAG_THRESHOLD_PX) {
+        if (distFromStart > LINE_DRAG_THRESHOLD_PX) {
           dragMoved = true;
         }
 
         if (mode === 'mark' && markSession && markSession.pointerId === e.pointerId) {
-          if (distFromStart > PIN_DRAG_THRESHOLD_PX) {
+          if (distFromStart > LINE_DRAG_THRESHOLD_PX) {
             markSession.movedOverThreshold = true;
-            if (markSession.hitMarker) {
+            if (markSession.hitMarker && markSession.originalMarker) {
               markSession.isDragging = true;
               const layerRect = dom.layer.getBoundingClientRect();
               const norm = clientToNormalized(e.clientX, e.clientY, layerRect);
               if (norm) {
-                markSession.livePos = norm;
-                const pinEl = dom.markerLayer.querySelector(
+                let nextMarker;
+                if (markSession.hitPart === 'left' || markSession.hitPart === 'right') {
+                  nextMarker = resizeMarker(
+                    [markSession.originalMarker],
+                    markSession.hitMarker.id,
+                    markSession.hitPart,
+                    norm.x
+                  )[0];
+                } else {
+                  nextMarker = moveMarker(
+                    [markSession.originalMarker],
+                    markSession.hitMarker.id,
+                    {
+                      x: norm.x + markSession.offsetX,
+                      y: norm.y + markSession.offsetY,
+                    }
+                  )[0];
+                }
+                markSession.liveMarker = nextMarker;
+                const groupEl = dom.markerSvg?.querySelector(
                   `[data-marker-id="${CSS.escape(markSession.hitMarker.id)}"]`
                 );
-                if (pinEl) {
-                  pinEl.classList.add('is-dragging');
-                  pinEl.style.left = `${norm.x * 100}%`;
-                  pinEl.style.top = `${norm.y * 100}%`;
+                if (groupEl) {
+                  groupEl.classList.add('is-dragging');
+                  if (markSession.hitPart === 'left') {
+                    groupEl.classList.add('is-resizing-left');
+                  } else if (markSession.hitPart === 'right') {
+                    groupEl.classList.add('is-resizing-right');
+                  }
+                  updateStrikeGroupGeometry(groupEl, nextMarker);
                 }
               }
             }
@@ -915,7 +1108,7 @@ export function createPhotoViewer({
       if (!activePointers.has(e.pointerId)) return;
       activePointers.delete(e.pointerId);
 
-      // Modus „Abhaken“: Pin setzen, verschieben oder per Tap entfernen
+      // Modus „Durchstreichen“: Linie setzen, verschieben, Länge ändern oder per Tap entfernen
       if (mode === 'mark' && markSession && markSession.pointerId === e.pointerId) {
         const session = markSession;
         markSession = null;
@@ -923,22 +1116,24 @@ export function createPhotoViewer({
 
         if (cancelled || wasPinching || !photo) {
           renderMarkers();
-        } else if (session.hitMarker && session.isDragging && session.livePos) {
-          // 1-Finger-Drag auf vorhandenem Pin abschließen
+        } else if (session.hitMarker && session.isDragging && session.liveMarker) {
+          // 1-Finger-Drag (Verschieben oder Endpunkt-Resize) abschließen
           pushUndoForCurrent(photo.markers);
-          photo.markers = moveMarker(photo.markers, session.hitMarker.id, session.livePos);
+          photo.markers = photo.markers.map((m) =>
+            m.id === session.hitMarker.id ? { ...session.liveMarker } : m
+          );
           renderMarkers();
           updateToolbarState();
           onUpdateMarkers(photo.id, photo.markers);
         } else if (session.hitMarker && !session.isDragging) {
-          // Kurzer 1-Finger-Tap (<= 6 px) auf vorhandenem Pin -> Pin entfernen
+          // Kurzer 1-Finger-Tap (<= 6 px) auf vorhandener Linie -> Linie entfernen
           pushUndoForCurrent(photo.markers);
           photo.markers = removeMarker(photo.markers, session.hitMarker.id);
           renderMarkers();
           updateToolbarState();
           onUpdateMarkers(photo.id, photo.markers);
         } else if (!session.hitMarker && !session.movedOverThreshold) {
-          // 1-Finger-Tap auf freie Bildfläche -> neuen Häkchen-Pin setzen
+          // 1-Finger-Tap auf freie Bildfläche -> neue rote Durchstreich-Linie (w = 0.40) setzen
           const layerRect = dom.layer.getBoundingClientRect();
           if (isClientPointInsideLayer(e.clientX, e.clientY, layerRect)) {
             const norm = clientToNormalized(e.clientX, e.clientY, layerRect);

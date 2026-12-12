@@ -3584,7 +3584,7 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v10)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v11)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -3592,8 +3592,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v10`
-          : `Speicher: ${persistLabel} · v10`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v11`
+          : `Speicher: ${persistLabel} · v11`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
