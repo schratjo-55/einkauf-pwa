@@ -38,7 +38,7 @@ Sobald eine neue Version bereitsteht, erscheint oben automatisch ein unaufdringl
 | **Wischen nach rechts** *(Einkaufsliste)* | Artikel als **Erledigt** abhaken (oder wieder auf *Offen* setzen) |
 | **Wischen nach links** *(Einkaufsliste)* | Artikel als **Ausverkauft** markieren (mit 4,5-s-Rückgängig) |
 | **Wischen nach links** *(Auswahlliste Geschäft/Klient)* | Artikel nur aus dieser Auswahlliste entfernen (Gesamtkatalog bleibt) |
-| **Gedrückt halten auf Chips** | Geschäfts- und Kategorie-Chips per Drag & Drop horizontal umsortieren |
+| **Gedrückt halten auf Chips** | Geschäfts-Chips sortieren sich in der Einkaufsliste automatisch nach offenen Einträgen; feste Reihenfolge in der Auswahlliste sowie Kategorie-Chips per Long-Press umsortieren |
 | **`⋮⋮`-Griff ziehen** | Laufweg pro Geschäft sowie Klienten und Geschäfte vertikal sortieren |
 | **Schnelleingabe unten** | Versteht Mengen, Einheiten & Notizen, z. B. `250 g Faschiertes` oder `2x Milch (laktosefrei)` (Grundkatalog bleibt sauber) |
 | **Foto-Zettel (Durchstreichen)** | Tippen = rote Linie setzen · Mitte ziehen = verschieben · Linienenden ziehen = Länge anpassen · kurzer Tap = Linie entfernen |

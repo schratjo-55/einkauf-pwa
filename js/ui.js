@@ -30,6 +30,7 @@ import {
   getListForShop,
   getOpenCountForShop,
   getOrderedCategories,
+  getOrderedShopsForBar,
   getPhotoCountForShop,
   getPhotoCountFromMap,
   getUnusedBaseCatalogItems,
@@ -1255,6 +1256,19 @@ export function createUI(actions) {
     if (!activeClient) return;
 
     const activeShop = getActiveShop(activeClient.id);
+    const activeTab = viewState.activeTab || 'list';
+    const rawShops = activeClient.shops || [];
+    const badgeCountByShopId = {};
+    for (const shop of rawShops) {
+      badgeCountByShopId[shop.id] = computeShopBadgeCount(
+        state,
+        activeClient.id,
+        shop.id,
+        viewState.photoCountsByKey
+      );
+    }
+    const orderedShops = getOrderedShopsForBar(rawShops, badgeCountByShopId, activeTab);
+
     const strip = el('div', 'shop-strip');
     strip.setAttribute('role', 'tablist');
     strip.setAttribute('aria-label', 'Geschäfte auswählen');
@@ -1262,20 +1276,19 @@ export function createUI(actions) {
       shopBarScrollLeft = strip.scrollLeft;
     });
 
-    for (const shop of activeClient.shops || []) {
+    let activeChipBtn = null;
+    for (const shop of orderedShops) {
       const isActive = shop.id === activeShop.id;
-      const badgeCount = computeShopBadgeCount(
-        state,
-        activeClient.id,
-        shop.id,
-        viewState.photoCountsByKey
-      );
+      const badgeCount = badgeCountByShopId[shop.id] || 0;
       const btn = el('button', 'shop-chip');
       btn.type = 'button';
       btn.dataset.shopId = shop.id;
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', String(isActive));
-      if (isActive) btn.classList.add('is-active');
+      if (isActive) {
+        btn.classList.add('is-active');
+        activeChipBtn = btn;
+      }
 
       btn.appendChild(el('span', '', shop.name));
       if (badgeCount > 0) {
@@ -1285,7 +1298,8 @@ export function createUI(actions) {
       strip.appendChild(btn);
     }
 
-    if ((activeClient.shops || []).length > 1) {
+    // Manuelles Long-Press-Drag für Geschäfts-Chips nur in der Auswahlliste (nicht im auto-sortierten Listen-Tab)
+    if (activeTab !== 'list' && orderedShops.length > 1) {
       attachHorizontalLongPressDrag(strip, {
         itemSelector: '.shop-chip[data-shop-id]',
         idAttr: 'data-shop-id',
@@ -1303,6 +1317,24 @@ export function createUI(actions) {
 
     dom.shopBar.replaceChildren(strip, addBtn);
     strip.scrollLeft = shopBarScrollLeft;
+
+    // Aktiven Chip rein horizontal im sichtbaren Bereich halten (ohne Fokus-Verlust & ohne äußeres Scrollen)
+    if (activeChipBtn) {
+      const stripRect = strip.getBoundingClientRect();
+      const chipRect = activeChipBtn.getBoundingClientRect();
+      if (stripRect.width > 0 && chipRect.width > 0) {
+        const pad = 8;
+        if (chipRect.left < stripRect.left + pad) {
+          strip.scrollLeft = Math.max(
+            0,
+            strip.scrollLeft - (stripRect.left + pad - chipRect.left)
+          );
+        } else if (chipRect.right > stripRect.right - pad) {
+          strip.scrollLeft += chipRect.right - (stripRect.right - pad);
+        }
+        shopBarScrollLeft = strip.scrollLeft;
+      }
+    }
   }
 
   function syncSearchControls(viewState) {
@@ -4318,7 +4350,7 @@ export function createUI(actions) {
       },
       {
         title: 'Gedrückt halten auf Chips',
-        desc: 'Geschäfts- und Kategorie-Chips per Long-Press horizontal umsortieren.',
+        desc: 'Geschäfts-Chips sortieren sich in der Einkaufsliste automatisch nach offenen Einträgen; feste Reihenfolge in der Auswahlliste sowie Kategorie-Chips per Long-Press änderbar.',
       },
       {
         title: '⋮⋮-Griff ziehen',
@@ -4450,7 +4482,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v17)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v18)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4458,8 +4490,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v17`
-          : `Speicher: ${persistLabel} · v17`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v18`
+          : `Speicher: ${persistLabel} · v18`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

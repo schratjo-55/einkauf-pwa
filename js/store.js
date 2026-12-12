@@ -1083,6 +1083,39 @@ export function computeShopBadgeCount(appState, clientId, shopId = DEFAULT_SHOP_
 }
 
 /**
+ * Liefert die Anzeigereihenfolge der Geschäfts-Chips für die Leiste ohne Mutation von `shops`:
+ * - Bei activeTab === 'list' (Einkaufsliste): stabil absteigend nach effektivem Zähler
+ *   (offene Artikel + Foto-Zettel); Gleichstand (inkl. 0) behält strikt die manuelle Reihenfolge;
+ *   Allgemein ('shop_default') nimmt ohne Sonderbehandlung teil.
+ * - Bei activeTab !== 'list' (z. B. 'catalog' / Auswahlliste): unveränderte manuelle Reihenfolge.
+ */
+export function getOrderedShopsForBar(
+  shops,
+  badgeCountByShopId = {},
+  activeTab = 'list'
+) {
+  if (!Array.isArray(shops)) return [];
+  const copy = [...shops];
+  if (activeTab !== 'list') {
+    return copy;
+  }
+  const getCount = (shop) => {
+    if (!shop || !shop.id) return 0;
+    if (badgeCountByShopId instanceof Map) {
+      return Number(badgeCountByShopId.get(shop.id)) || 0;
+    }
+    return Number(badgeCountByShopId?.[shop.id]) || 0;
+  };
+  return copy
+    .map((shop, index) => ({ shop, index, count: getCount(shop) }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.shop);
+}
+
+/**
  * Pure Badge-Berechnung für einen Klienten: offene Artikel + gespeicherte Foto-Zettel über alle Geschäfte.
  */
 export function computeClientBadgeCount(appState, clientId, photoCountsByKey) {
