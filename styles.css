@@ -2648,6 +2648,13 @@ select:focus-visible {
   z-index: 12;
 }
 
+.shop-chip,
+.filter-chip {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .shop-strip.is-reordering,
 .chip-strip.is-reordering {
   touch-action: none;
@@ -2657,7 +2664,7 @@ select:focus-visible {
 .filter-chip.is-dragging,
 .chip.is-dragging {
   position: relative;
-  z-index: 10;
+  z-index: 12;
   transform: scale(1.06);
   border-color: var(--accent-primary);
   background-color: var(--bg-elevated);
@@ -2665,6 +2672,7 @@ select:focus-visible {
   transition: transform 0.1s ease, box-shadow 0.1s ease;
 }
 
+.client-manage-row.is-dragging,
 .shop-manage-row.is-dragging,
 .category-order-row.is-dragging {
   position: relative;
@@ -2673,6 +2681,63 @@ select:focus-visible {
   border-color: var(--accent-primary);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
   transform: scale(1.015);
+}
+
+.category-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.category-scope-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.category-scope-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-scope-badge {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.category-scope-badge.is-custom {
+  background-color: var(--accent-primary-tint);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: var(--accent-primary);
+}
+
+.sheet-footer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-footer-stack .sheet-actions-row .btn {
+  min-height: 40px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  line-height: 1.2;
 }
 
 .category-order-list {

@@ -191,6 +191,7 @@ export function createDefaultState() {
       wakeLockEnabled: true,
       doneSectionOpen: true,
       categoryOrder: [...DEFAULT_CATEGORY_ORDER],
+      selectionBackfillV10Done: true,
     },
   };
 }
@@ -227,11 +228,22 @@ export function migrateState(loaded) {
           .map((s) => {
             const normSel = normalizeSelectionIds(s.selectionIds);
             if (normSel.changed) migrated = true;
-            return {
+            const shopObj = {
               id: s.id,
               name: s.name.trim(),
               selectionIds: normSel.ids,
             };
+            if (Array.isArray(s.categoryOrder) && s.categoryOrder.length > 0) {
+              const normCat = normalizeCategoryOrder(s.categoryOrder);
+              const identical =
+                s.categoryOrder.length === normCat.length &&
+                s.categoryOrder.every((id, i) => id === normCat[i]);
+              if (!identical) migrated = true;
+              shopObj.categoryOrder = normCat;
+            } else if (s.categoryOrder !== undefined) {
+              migrated = true;
+            }
+            return shopObj;
           })
       : [];
 
@@ -340,6 +352,9 @@ export function migrateState(loaded) {
     rawCategoryOrder.every((id, i) => id === categoryOrder[i]);
   if (!hasIdenticalCategoryOrder) migrated = true;
 
+  const alreadyBackfilled = loaded.settings?.selectionBackfillV10Done === true;
+  if (!alreadyBackfilled) migrated = true;
+
   const normalized = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     activeClientId,
@@ -355,8 +370,27 @@ export function migrateState(loaded) {
       wakeLockEnabled: loaded.settings?.wakeLockEnabled ?? true,
       doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
       categoryOrder,
+      selectionBackfillV10Done: true,
     },
   };
+
+  // Einmaliger v10-Backfill: Bestehende Einkaufslisten-Einträge in die jeweiligen Auswahllisten übernehmen
+  if (!alreadyBackfilled) {
+    for (const client of normalized.clients) {
+      const items = normalized.shoppingLists[client.id] || [];
+      for (const item of items) {
+        const res = ensureItemInSelection(
+          normalized,
+          client.id,
+          item.shopId || DEFAULT_SHOP_ID,
+          item
+        );
+        if (!item.catalogRef && res?.catalogRef) {
+          item.catalogRef = res.catalogRef;
+        }
+      }
+    }
+  }
 
   return { state: normalized, migrated };
 }
@@ -1230,68 +1264,197 @@ export function reorderShops(clientId, orderedShopIds) {
   return changed;
 }
 
-// --- Individuelle Kategorie-Reihenfolge (settings.categoryOrder) ---
+/**
+ * Pure Funktion: Sortiert die Klienten-Liste nach orderedClientIds.
+ * Nicht gelistete bestehende Klienten bleiben dahinter erhalten; unbekannte/doppelte IDs werden ignoriert.
+ */
+export function applyReorderClients(appState, orderedClientIds) {
+  if (!appState || !Array.isArray(appState.clients) || !Array.isArray(orderedClientIds)) {
+    return false;
+  }
+  if (appState.clients.length <= 1) return false;
+  const clientMap = new Map(appState.clients.map((c) => [c.id, c]));
+  const seen = new Set();
+  const nextClients = [];
+
+  for (const id of orderedClientIds) {
+    if (typeof id === 'string' && clientMap.has(id) && !seen.has(id)) {
+      seen.add(id);
+      nextClients.push(clientMap.get(id));
+    }
+  }
+  for (const client of appState.clients) {
+    if (!seen.has(client.id)) {
+      seen.add(client.id);
+      nextClients.push(client);
+    }
+  }
+
+  const changed = nextClients.some((c, idx) => c.id !== appState.clients[idx]?.id);
+  if (!changed) return false;
+
+  appState.clients = nextClients;
+  return true;
+}
+
+export function reorderClients(orderedClientIds) {
+  const changed = applyReorderClients(state, orderedClientIds);
+  if (changed) commit();
+  return changed;
+}
+
+// --- Individuelle Kategorie-Reihenfolge pro Klient & Geschäft (shop.categoryOrder -> settings.categoryOrder -> DEFAULT) ---
+
+function resolveClientAndShop(appState, clientId, shopId) {
+  if (!appState || !Array.isArray(appState.clients) || appState.clients.length === 0) {
+    return { client: null, shop: null };
+  }
+  const targetClientId = clientId || appState.activeClientId;
+  const client =
+    appState.clients.find((c) => c.id === targetClientId) || appState.clients[0];
+  const shops = Array.isArray(client?.shops) ? client.shops : [];
+  const targetShopId = shopId ?? client?.activeShopId ?? shops[0]?.id;
+  const shop = shops.find((s) => s.id === targetShopId) || shops[0] || null;
+  return { client, shop };
+}
+
+export function hasCustomShopCategoryOrder(
+  appState = state,
+  clientId = appState?.activeClientId,
+  shopId
+) {
+  const { shop } = resolveClientAndShop(appState, clientId, shopId);
+  return Boolean(Array.isArray(shop?.categoryOrder) && shop.categoryOrder.length > 0);
+}
 
 /**
- * Liefert alle 10 Kategorie-Objekte in der aktuell konfigurierten Reihenfolge
- * (garantiert vollständig & frei von ungültigen IDs).
+ * Liefert alle 10 Kategorie-Objekte kaskadierend für (clientId, shopId):
+ * 1. shop.categoryOrder (falls individuell gesetzt)
+ * 2. appState.settings.categoryOrder (globaler Standard)
+ * 3. DEFAULT_CATEGORY_ORDER
  */
-export function getOrderedCategories(appState = state) {
-  const order = normalizeCategoryOrder(appState?.settings?.categoryOrder);
+export function getOrderedCategories(
+  appState = state,
+  clientId = appState?.activeClientId,
+  shopId
+) {
+  const { shop } = resolveClientAndShop(appState, clientId, shopId);
+  let rawOrder = null;
+  if (Array.isArray(shop?.categoryOrder) && shop.categoryOrder.length > 0) {
+    rawOrder = shop.categoryOrder;
+  } else if (
+    Array.isArray(appState?.settings?.categoryOrder) &&
+    appState.settings.categoryOrder.length > 0
+  ) {
+    rawOrder = appState.settings.categoryOrder;
+  }
+  const order = normalizeCategoryOrder(rawOrder);
   return order.map((id) => CATEGORY_MAP[id]).filter(Boolean);
 }
 
 /**
  * Pure Funktion: Übernimmt eine vollständige oder partielle (sichtbare)
- * Kategorie-Reihenfolge in appState.settings.categoryOrder.
+ * Kategorie-Reihenfolge gezielt in activeShop.categoryOrder (Fallback: settings.categoryOrder).
  */
-export function applyReorderCategories(appState, orderedCategoryIds) {
+export function applyReorderCategories(
+  appState,
+  orderedCategoryIds,
+  clientId = appState?.activeClientId,
+  shopId
+) {
   if (!appState || !Array.isArray(orderedCategoryIds) || orderedCategoryIds.length === 0) {
     return false;
   }
-  if (!appState.settings || typeof appState.settings !== 'object') {
-    appState.settings = {
-      wakeLockEnabled: true,
-      doneSectionOpen: true,
-      categoryOrder: [...DEFAULT_CATEGORY_ORDER],
-    };
-  }
-  const current = normalizeCategoryOrder(appState.settings.categoryOrder);
+  const { client, shop } = resolveClientAndShop(appState, clientId, shopId);
+  const current = getOrderedCategories(appState, client?.id, shop?.id).map((c) => c.id);
   const next = mergeVisibleCategoryOrder(current, orderedCategoryIds);
   const changed = next.some((id, idx) => id !== current[idx]);
   if (!changed) return false;
-  appState.settings.categoryOrder = next;
+
+  if (shop) {
+    shop.categoryOrder = next;
+  } else {
+    if (!appState.settings || typeof appState.settings !== 'object') {
+      appState.settings = {
+        wakeLockEnabled: true,
+        doneSectionOpen: true,
+        categoryOrder: [...DEFAULT_CATEGORY_ORDER],
+        selectionBackfillV10Done: true,
+      };
+    }
+    appState.settings.categoryOrder = next;
+  }
   return true;
 }
 
-export function reorderCategories(orderedCategoryIds) {
-  const changed = applyReorderCategories(state, orderedCategoryIds);
+export function reorderCategories(
+  orderedCategoryIds,
+  clientId = state?.activeClientId,
+  shopId
+) {
+  const changed = applyReorderCategories(state, orderedCategoryIds, clientId, shopId);
   if (changed) commit();
   return changed;
 }
 
 /**
- * Pure Funktion: Setzt settings.categoryOrder auf die Standard-Laufweg-Reihenfolge zurück.
+ * Pure Funktion: Löscht shop.categoryOrder des aktiven Geschäfts,
+ * sodass es wieder auf den globalen Standard (settings.categoryOrder) zurückfällt.
  */
-export function applyResetCategoryOrder(appState) {
+export function applyResetCategoryOrder(
+  appState,
+  clientId = appState?.activeClientId,
+  shopId
+) {
+  if (!appState) return false;
+  const { shop } = resolveClientAndShop(appState, clientId, shopId);
+  if (!shop || !Array.isArray(shop.categoryOrder)) return false;
+  delete shop.categoryOrder;
+  return true;
+}
+
+export function resetCategoryOrder(clientId = state?.activeClientId, shopId) {
+  const changed = applyResetCategoryOrder(state, clientId, shopId);
+  if (changed) commit();
+  return changed;
+}
+
+/**
+ * Pure Funktion: Übernimmt die angegebene (oder aktuell effektive Shop-)Reihenfolge
+ * als neuen globalen Standard in appState.settings.categoryOrder.
+ */
+export function applySetGlobalCategoryOrder(
+  appState,
+  orderedCategoryIds,
+  clientId = appState?.activeClientId,
+  shopId
+) {
   if (!appState) return false;
   if (!appState.settings || typeof appState.settings !== 'object') {
     appState.settings = {
       wakeLockEnabled: true,
       doneSectionOpen: true,
       categoryOrder: [...DEFAULT_CATEGORY_ORDER],
+      selectionBackfillV10Done: true,
     };
-    return true;
   }
-  const current = normalizeCategoryOrder(appState.settings.categoryOrder);
-  const changed = current.some((id, idx) => id !== DEFAULT_CATEGORY_ORDER[idx]);
+  const sourceOrder =
+    Array.isArray(orderedCategoryIds) && orderedCategoryIds.length > 0
+      ? normalizeCategoryOrder(orderedCategoryIds)
+      : getOrderedCategories(appState, clientId, shopId).map((c) => c.id);
+  const currentGlobal = normalizeCategoryOrder(appState.settings.categoryOrder);
+  const changed = sourceOrder.some((id, idx) => id !== currentGlobal[idx]);
   if (!changed) return false;
-  appState.settings.categoryOrder = [...DEFAULT_CATEGORY_ORDER];
+  appState.settings.categoryOrder = [...sourceOrder];
   return true;
 }
 
-export function resetCategoryOrder() {
-  const changed = applyResetCategoryOrder(state);
+export function setGlobalCategoryOrder(
+  orderedCategoryIds,
+  clientId = state?.activeClientId,
+  shopId
+) {
+  const changed = applySetGlobalCategoryOrder(state, orderedCategoryIds, clientId, shopId);
   if (changed) commit();
   return changed;
 }
@@ -1904,6 +2067,114 @@ export function applyAddToSelection(appState, itemId, clientId, shopId) {
   return true;
 }
 
+/**
+ * Automatisches Übernehmen eines Einkaufslisten-Artikels in die Auswahlliste (v10):
+ * - Prüft case-insensitiv (de-AT, getrimmt), ob der Artikel bereits in baseCatalog oder clientCatalog existiert.
+ * - Falls ja: nutzt die bestehende Katalog-ID (keine Duplikate).
+ * - Falls nein: legt den Artikel einmalig in baseCatalog an (mit detectCategory inkl. learnedCategories).
+ * - Trägt die Katalog-ID in shop.selectionIds (bzw. bei shop_default in client.selectionIds) ein, sofern noch nicht enthalten.
+ */
+export function ensureItemInSelection(appState, clientId, shopId, itemData) {
+  const cleanName = String(itemData?.name ?? '').trim();
+  if (!appState || !clientId || !cleanName) return null;
+
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client) return null;
+
+  const targetShopId = shopId || client.activeShopId || DEFAULT_SHOP_ID;
+  const baseCatalog = Array.isArray(appState.baseCatalog) ? appState.baseCatalog : [];
+  const clientCatalog = Array.isArray(appState.clientCatalog) ? appState.clientCatalog : [];
+
+  let catalogId = null;
+  let catalogRef = null;
+  let createdCatalogItem = false;
+
+  // 1. Explizite Katalog-Referenz prüfen (falls vorhanden & noch gültig)
+  const refBaseId = itemData?.baseId ?? itemData?.catalogRef?.baseId ?? null;
+  const refClientItemId =
+    itemData?.clientItemId ?? itemData?.catalogRef?.clientItemId ?? null;
+
+  if (refBaseId && baseCatalog.some((b) => b.id === refBaseId)) {
+    catalogId = refBaseId;
+    const override = clientCatalog.find(
+      (entry) => entry.clientId === clientId && entry.baseRefId === refBaseId
+    );
+    catalogRef = { baseId: refBaseId, clientItemId: override?.id ?? null };
+  } else if (
+    refClientItemId &&
+    clientCatalog.some(
+      (entry) =>
+        entry.id === refClientItemId &&
+        entry.clientId === clientId &&
+        !entry.baseRefId &&
+        !entry.hidden
+    )
+  ) {
+    catalogId = refClientItemId;
+    catalogRef = { baseId: null, clientItemId: refClientItemId };
+  }
+
+  // 2. Case-insensitiver de-AT-Abgleich gegen gemergten Katalog & baseCatalog
+  if (!catalogId) {
+    const merged = mergeCatalogForClient(appState, clientId);
+    const mergedMatch = merged.find((m) => sameNameDeAT(m.name, cleanName));
+    if (mergedMatch) {
+      catalogId = getCatalogItemId(mergedMatch);
+      catalogRef = {
+        baseId: mergedMatch.baseId ?? null,
+        clientItemId: mergedMatch.clientItemId ?? null,
+      };
+    } else {
+      const baseMatch = baseCatalog.find((b) => sameNameDeAT(b.name, cleanName));
+      if (baseMatch) {
+        catalogId = baseMatch.id;
+        catalogRef = { baseId: baseMatch.id, clientItemId: null };
+      }
+    }
+  }
+
+  // 3. Einmalig im baseCatalog anlegen, falls noch nicht vorhanden
+  if (!catalogId) {
+    const unit = normalizeUnit(itemData?.unit);
+    const category = isValidCategory(itemData?.category)
+      ? itemData.category
+      : detectCategory(cleanName, appState.learnedCategories || {});
+    const now = Date.now();
+    const created = {
+      id: createId('base'),
+      name: cleanName,
+      category,
+      defaultQty: sanitizeQty(itemData?.defaultQty ?? itemData?.qty ?? 1, unit),
+      unit,
+      note: String(itemData?.note ?? '').trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (!Array.isArray(appState.baseCatalog)) appState.baseCatalog = [];
+    appState.baseCatalog.push(created);
+    catalogId = created.id;
+    catalogRef = { baseId: created.id, clientItemId: null };
+    createdCatalogItem = true;
+  }
+
+  // 4. In shop.selectionIds bzw. client.selectionIds (bei shop_default) eintragen
+  let alreadyInSelection = false;
+  if (targetShopId && targetShopId !== DEFAULT_SHOP_ID) {
+    const shop = (client.shops || []).find((s) => s.id === targetShopId);
+    alreadyInSelection = Boolean(shop?.selectionIds?.includes(catalogId));
+  } else {
+    alreadyInSelection = Boolean(client.selectionIds?.includes(catalogId));
+  }
+
+  const ok = applyAddToSelection(appState, catalogId, clientId, targetShopId);
+  return {
+    catalogId,
+    catalogRef,
+    createdCatalogItem,
+    addedToSelection: ok && !alreadyInSelection,
+  };
+}
+
 export function toggleClientSelection(catalogItem, clientId) {
   const result = applyToggleClientSelection(state, catalogItem, clientId);
   if (!result) return null;
@@ -2191,18 +2462,7 @@ export function addListItem(
     ? category
     : categorizeItem(cleanName, state.learnedCategories);
 
-  if (!resolvedRef && alsoSaveToCatalog === 'base') {
-    const base = addBaseItem({
-      name: cleanName,
-      category: resolvedCategory,
-      defaultQty: qty,
-      unit: cleanUnit,
-      note,
-    });
-    if (base) {
-      resolvedRef = { baseId: base.id, clientItemId: null };
-    }
-  } else if (!resolvedRef && alsoSaveToCatalog === 'client') {
+  if (!resolvedRef && alsoSaveToCatalog === 'client') {
     const cli = addClientOnlyItem(clientId, {
       name: cleanName,
       category: resolvedCategory,
@@ -2213,6 +2473,19 @@ export function addListItem(
     if (cli) {
       resolvedRef = { baseId: null, clientItemId: cli.id };
     }
+  }
+
+  // v10: Automatisch im Katalog & in der Auswahlliste dieses Klienten/Geschäfts lernen
+  const sel = ensureItemInSelection(state, clientId, targetShopId, {
+    name: cleanName,
+    qty,
+    unit: cleanUnit,
+    note,
+    category: resolvedCategory,
+    catalogRef: resolvedRef,
+  });
+  if (!resolvedRef && sel?.catalogRef) {
+    resolvedRef = sel.catalogRef;
   }
 
   const list = getListForClient(clientId);
@@ -3103,12 +3376,13 @@ export function applyBulkImport(
       applyAddToSelection(appState, catalogId, resolvedClientId, selectionShopId);
     }
   } else {
-    // 'shopping_list' (lässt baseCatalog bei Einmal-Artikeln unberührt)
+    // 'shopping_list': übernimmt Artikel automatisch in Katalog & Ziel-Auswahlliste (v10)
     if (!Array.isArray(appState.shoppingLists[resolvedClientId])) {
       appState.shoppingLists[resolvedClientId] = [];
     }
     const list = appState.shoppingLists[resolvedClientId];
     for (const item of analysis.toImport) {
+      const sel = ensureItemInSelection(appState, resolvedClientId, targetShop, item);
       applyAddListItem(
         list,
         {
@@ -3118,7 +3392,7 @@ export function applyBulkImport(
           unit: item.unit,
           note: item.note,
           category: item.category,
-          catalogRef: item.catalogRef,
+          catalogRef: item.catalogRef || sel?.catalogRef || null,
         },
         appState.learnedCategories
       );

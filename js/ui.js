@@ -28,6 +28,7 @@ import {
   getOpenCountForShop,
   getOrderedCategories,
   getPhotoCountForShop,
+  hasCustomShopCategoryOrder,
   isItemInActiveCuratedSelection,
   isItemInClientSelection,
   isItemInShopSelection,
@@ -571,26 +572,30 @@ export function createUI(actions) {
 
   /**
    * Horizontales Long-Press-Drag für Chip-Leisten (Geschäfte & Kategorien).
-   * - Schnelles Wischen scrollt nativ ohne Verzögerung.
-   * - setPointerCapture wird erst nach Ablauf von longPressMs (350 ms, < 8 px Bewegung) gesetzt.
-   * - pointercancel setzt Zustand und DOM-Reihenfolge sauber zurück.
+   * - Android-Chrome-sicher: dedizierter { passive: false } touchmove-Guard verhindert
+   *   natives Scrollen erst ab isDragging === true (nach 280 ms, < 14 px Bewegung).
+   * - Schnelles horizontales Wischen bleibt 100 % flüssig.
+   * - Unterdrückt contextmenu während Berührung & den nachfolgenden click nach einem Drag.
+   * - pointercancel / touchcancel setzt Zustand und DOM-Reihenfolge sauber zurück.
    */
   function attachHorizontalLongPressDrag(
     container,
     {
       itemSelector,
       idAttr,
-      longPressMs = 350,
-      moveTolerancePx = 8,
+      longPressMs = 280,
+      moveTolerancePx = 14,
       onReorder,
     }
   ) {
     let timer = null;
     let pointerId = null;
+    let touchId = null;
+    let touchActive = false;
     let startX = 0;
     let startY = 0;
     let activeItem = null;
-    let dragActive = false;
+    let isDragging = false;
     let suppressNextClick = false;
     let initialSnapshot = null;
 
@@ -610,13 +615,48 @@ export function createUI(actions) {
       }
     };
 
+    const reorderByClientX = (clientX) => {
+      if (!activeItem) return;
+      const cRect = container.getBoundingClientRect();
+      const edgeZone = 36;
+      if (clientX < cRect.left + edgeZone) {
+        container.scrollLeft -= 10;
+      } else if (clientX > cRect.right - edgeZone) {
+        container.scrollLeft += 10;
+      }
+
+      const siblings = Array.from(container.querySelectorAll(itemSelector));
+      let insertBeforeNode = null;
+      for (const sib of siblings) {
+        if (sib === activeItem) continue;
+        const rect = sib.getBoundingClientRect();
+        if (clientX < rect.left + rect.width / 2) {
+          insertBeforeNode = sib;
+          break;
+        }
+      }
+
+      if (insertBeforeNode) {
+        if (activeItem.nextSibling !== insertBeforeNode) {
+          container.insertBefore(activeItem, insertBeforeNode);
+        }
+      } else {
+        const lastDraggable = siblings[siblings.length - 1];
+        if (lastDraggable && lastDraggable !== activeItem) {
+          container.insertBefore(activeItem, lastDraggable.nextSibling);
+        }
+      }
+    };
+
     const finish = (cancelled) => {
       clearTimer();
-      const wasActive = dragActive;
+      const wasActive = isDragging;
       const item = activeItem;
       const pid = pointerId;
 
-      dragActive = false;
+      isDragging = false;
+      touchActive = false;
+      touchId = null;
       activeItem = null;
       pointerId = null;
 
@@ -643,7 +683,7 @@ export function createUI(actions) {
         }
         setTimeout(() => {
           suppressNextClick = false;
-        }, 80);
+        }, 120);
       }
       initialSnapshot = null;
     };
@@ -660,14 +700,94 @@ export function createUI(actions) {
     );
 
     container.addEventListener('contextmenu', (e) => {
-      if (e.target.closest(itemSelector)) {
+      if (touchActive || isDragging || e.target.closest(itemSelector)) {
         e.preventDefault();
       }
     });
 
+    // --- Dedizierte Touch-Handler (Android Chrome Fix für overflow-x: auto) ---
+
+    const findTrackedTouch = (touchList) => {
+      for (let i = 0; i < touchList.length; i += 1) {
+        if (touchList[i].identifier === touchId) return touchList[i];
+      }
+      return null;
+    };
+
+    container.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 1) {
+          if (touchActive || isDragging) finish(true);
+          return;
+        }
+        const touch = e.touches[0];
+        const item = e.target.closest(itemSelector);
+        if (!item || !container.contains(item)) return;
+        if (container.querySelectorAll(itemSelector).length <= 1) return;
+
+        touchActive = true;
+        touchId = touch.identifier;
+        startX = touch.clientX;
+        startY = touch.clientY;
+        activeItem = item;
+        isDragging = false;
+        initialSnapshot = Array.from(container.children);
+
+        clearTimer();
+        timer = setTimeout(() => {
+          timer = null;
+          if (!activeItem || !touchActive) return;
+          isDragging = true;
+          suppressNextClick = true;
+          container.classList.add('is-reordering');
+          activeItem.classList.add('is-dragging');
+          navigator.vibrate?.(20);
+        }, longPressMs);
+      },
+      { passive: true }
+    );
+
+    container.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!touchActive || !activeItem) return;
+        const touch = findTrackedTouch(e.touches);
+        if (!touch) return;
+
+        if (!isDragging) {
+          const dist = Math.hypot(touch.clientX - startX, touch.clientY - startY);
+          if (dist >= moveTolerancePx) {
+            finish(true);
+          }
+          return;
+        }
+
+        // Erst wenn Long-Press aktiv ist: natives horizontales Scrollen zuverlässig stoppen
+        e.preventDefault();
+        reorderByClientX(touch.clientX);
+      },
+      { passive: false }
+    );
+
+    container.addEventListener('touchend', (e) => {
+      if (!touchActive) return;
+      if (findTrackedTouch(e.changedTouches) || e.touches.length === 0) {
+        finish(false);
+      }
+    });
+
+    container.addEventListener('touchcancel', () => {
+      if (!touchActive && !isDragging) return;
+      finish(true);
+    });
+
+    // --- Pointer-Handler für Maus & Stift (Desktop / DevTools) ---
+
     container.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (pointerId !== null) return;
+      if (pointerId !== null || touchActive) return;
       const item = e.target.closest(itemSelector);
       if (!item || !container.contains(item)) return;
       if (container.querySelectorAll(itemSelector).length <= 1) return;
@@ -676,14 +796,14 @@ export function createUI(actions) {
       startX = e.clientX;
       startY = e.clientY;
       activeItem = item;
-      dragActive = false;
+      isDragging = false;
       initialSnapshot = Array.from(container.children);
 
       clearTimer();
       timer = setTimeout(() => {
         timer = null;
         if (!activeItem || pointerId === null) return;
-        dragActive = true;
+        isDragging = true;
         suppressNextClick = true;
         container.classList.add('is-reordering');
         activeItem.classList.add('is-dragging');
@@ -692,14 +812,15 @@ export function createUI(actions) {
         } catch {
           // ignore
         }
-        navigator.vibrate?.(15);
+        navigator.vibrate?.(20);
       }, longPressMs);
     });
 
     container.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
       if (e.pointerId !== pointerId || !activeItem) return;
 
-      if (!dragActive) {
+      if (!isDragging) {
         const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
         if (dist >= moveTolerancePx) {
           finish(true);
@@ -707,44 +828,17 @@ export function createUI(actions) {
         return;
       }
 
-      // Sanftes Edge-Auto-Scrolling innerhalb der Chip-Leiste
-      const cRect = container.getBoundingClientRect();
-      const edgeZone = 36;
-      if (e.clientX < cRect.left + edgeZone) {
-        container.scrollLeft -= 10;
-      } else if (e.clientX > cRect.right - edgeZone) {
-        container.scrollLeft += 10;
-      }
-
-      const siblings = Array.from(container.querySelectorAll(itemSelector));
-      let insertBeforeNode = null;
-      for (const sib of siblings) {
-        if (sib === activeItem) continue;
-        const rect = sib.getBoundingClientRect();
-        if (e.clientX < rect.left + rect.width / 2) {
-          insertBeforeNode = sib;
-          break;
-        }
-      }
-
-      if (insertBeforeNode) {
-        if (activeItem.nextSibling !== insertBeforeNode) {
-          container.insertBefore(activeItem, insertBeforeNode);
-        }
-      } else {
-        const lastDraggable = siblings[siblings.length - 1];
-        if (lastDraggable && lastDraggable !== activeItem) {
-          container.insertBefore(activeItem, lastDraggable.nextSibling);
-        }
-      }
+      reorderByClientX(e.clientX);
     });
 
     container.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'touch') return;
       if (e.pointerId !== pointerId) return;
       finish(false);
     });
 
     container.addEventListener('pointercancel', (e) => {
+      if (e.pointerType === 'touch') return;
       if (e.pointerId !== pointerId) return;
       finish(true);
     });
@@ -1722,7 +1816,7 @@ export function createUI(actions) {
     allChip.addEventListener('click', () => actions.onSelectCatalogCategory('all'));
     strip.appendChild(allChip);
 
-    for (const cat of getOrderedCategories(state)) {
+    for (const cat of getOrderedCategories(state, activeClient.id, activeShop.id)) {
       const chip = el('button', 'filter-chip', cat.shortLabel);
       chip.type = 'button';
       chip.dataset.catId = cat.id;
@@ -2232,8 +2326,15 @@ export function createUI(actions) {
           (i) => i.status === 'open'
         ).length;
 
-        const row = el('div', 'client-row');
+        const row = el('div', 'client-row client-manage-row');
+        row.dataset.clientId = client.id;
         if (isActive) row.classList.add('is-active');
+
+        const grip = el('span', 'drag-handle');
+        grip.setAttribute('role', 'button');
+        grip.setAttribute('aria-label', `${client.name} verschieben`);
+        grip.setAttribute('title', 'Reihenfolge ändern');
+        grip.appendChild(ICONS.grip());
 
         const selectBtn = el('button', 'client-row-select');
         selectBtn.type = 'button';
@@ -2266,8 +2367,18 @@ export function createUI(actions) {
           openEditClientSheet(client, state.clients.length > 1);
         });
 
-        row.append(selectBtn, editBtn);
+        row.append(grip, selectBtn, editBtn);
         listWrap.appendChild(row);
+      }
+
+      if (state.clients.length > 1) {
+        attachVerticalHandleDrag(listWrap, {
+          itemSelector: '.client-manage-row[data-client-id]',
+          handleSelector: '.drag-handle',
+          idAttr: 'data-client-id',
+          scrollContainer: dom.sheetBody,
+          onReorder: (orderedClientIds) => actions.onReorderClients(orderedClientIds),
+        });
       }
 
       body.appendChild(listWrap);
@@ -3275,15 +3386,46 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet: Kategorien-Reihenfolge (Supermarkt-Laufweg) ---
+  // --- Bottom-Sheet: Kategorien-Reihenfolge (individuell pro Klient & Geschäft) ---
 
   function openCategoriesSheet(state) {
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    const activeShop = activeClient ? getActiveShop(activeClient.id) : null;
+    const scopeText = activeClient && activeShop
+      ? `Laufweg: ${activeClient.name} · ${activeShop.name}`
+      : 'Laufweg';
+
     openSheet('Kategorien', (body, close) => {
+      const scopeBanner = el('div', 'category-scope-banner');
+      const scopeTitle = el('div', 'category-scope-title');
+      if (activeClient) {
+        const dot = el('span', 'client-dot client-dot-sm');
+        dot.style.backgroundColor = activeClient.color;
+        scopeTitle.appendChild(dot);
+      }
+      scopeTitle.appendChild(el('span', '', scopeText));
+
+      const statusBadge = el('span', 'category-scope-badge');
+      const syncStatusBadge = () => {
+        const isCustom = hasCustomShopCategoryOrder(
+          state,
+          activeClient?.id,
+          activeShop?.id
+        );
+        statusBadge.textContent = isCustom ? 'Individuell' : 'Standard';
+        statusBadge.classList.toggle('is-custom', isCustom);
+      };
+      syncStatusBadge();
+
+      scopeBanner.append(scopeTitle, statusBadge);
+      body.appendChild(scopeBanner);
+
       body.appendChild(
         el(
           'p',
           'form-hint',
-          'Ziehe am Griff, um die Laufweg-Reihenfolge für Einkaufsliste und Auswahlliste festzulegen.'
+          'Ziehe am Griff, um den Laufweg gezielt für dieses Geschäft festzulegen.'
         )
       );
 
@@ -3316,7 +3458,7 @@ export function createUI(actions) {
         });
       };
 
-      renderRows(getOrderedCategories(state));
+      renderRows(getOrderedCategories(state, activeClient?.id, activeShop?.id));
 
       attachVerticalHandleDrag(listWrap, {
         itemSelector: '.category-order-row[data-cat-id]',
@@ -3326,27 +3468,43 @@ export function createUI(actions) {
         onReorder: (orderedCategoryIds) => {
           updatePositionBadges();
           actions.onReorderCategories(orderedCategoryIds);
+          syncStatusBadge();
         },
       });
 
       body.appendChild(listWrap);
 
       const footer = el('div', 'sheet-footer-sticky');
-      const footerRow = el('div', 'sheet-actions-row');
+      const footerStack = el('div', 'sheet-footer-stack');
+      const actionsRow = el('div', 'sheet-actions-row');
 
-      const resetBtn = el('button', 'btn btn-secondary', 'Standard wiederherstellen');
+      const resetBtn = el('button', 'btn btn-secondary', 'Auf Standard zurücksetzen');
       resetBtn.type = 'button';
       resetBtn.addEventListener('click', () => {
         actions.onResetCategoryOrder();
-        renderRows(CATEGORIES);
+        renderRows(getOrderedCategories(state, activeClient?.id, activeShop?.id));
+        syncStatusBadge();
       });
 
-      const doneBtn = el('button', 'btn btn-primary', 'Fertig');
+      const applyGlobalBtn = el(
+        'button',
+        'btn btn-secondary',
+        'Als Standard für alle übernehmen'
+      );
+      applyGlobalBtn.type = 'button';
+      applyGlobalBtn.addEventListener('click', () => {
+        actions.onSetGlobalCategoryOrder();
+        syncStatusBadge();
+      });
+
+      actionsRow.append(resetBtn, applyGlobalBtn);
+
+      const doneBtn = el('button', 'btn btn-primary btn-block', 'Fertig');
       doneBtn.type = 'button';
       doneBtn.addEventListener('click', () => close());
 
-      footerRow.append(resetBtn, doneBtn);
-      footer.appendChild(footerRow);
+      footerStack.append(actionsRow, doneBtn);
+      footer.appendChild(footerStack);
       body.appendChild(footer);
     });
   }
@@ -3426,7 +3584,7 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v9)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v10)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -3434,8 +3592,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v9`
-          : `Speicher: ${persistLabel} · v9`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v10`
+          : `Speicher: ${persistLabel} · v10`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

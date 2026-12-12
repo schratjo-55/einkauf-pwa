@@ -361,6 +361,10 @@ const actions = {
     ui.openClientsSheet(store.getState());
   },
 
+  onReorderClients(orderedClientIds) {
+    store.reorderClients(orderedClientIds);
+  },
+
   onReorderShops(clientId, orderedShopIds) {
     store.reorderShops(clientId, orderedShopIds);
   },
@@ -371,9 +375,19 @@ const actions = {
 
   onResetCategoryOrder() {
     const changed = store.resetCategoryOrder();
-    if (changed) {
-      ui.showSnackbar('Standard-Reihenfolge wiederhergestellt', { durationMs: 2200 });
-    }
+    ui.showSnackbar(
+      changed ? 'Auf Standard zurückgesetzt' : 'Bereits auf Standard',
+      { durationMs: 2200 }
+    );
+    return changed;
+  },
+
+  onSetGlobalCategoryOrder() {
+    const changed = store.setGlobalCategoryOrder();
+    ui.showSnackbar(
+      changed ? 'Als Standard für alle übernommen' : 'Entspricht bereits dem Standard',
+      { durationMs: 2200 }
+    );
     return changed;
   },
 
