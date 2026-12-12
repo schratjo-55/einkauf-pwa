@@ -16,6 +16,9 @@
   --accent-warn-tint: rgba(245, 158, 11, 0.1);
   --accent-danger: #ef4444;
   --accent-danger-tint: rgba(239, 68, 68, 0.14);
+  --accent-pick: #60a5fa;
+  --accent-pick-tint: rgba(96, 165, 250, 0.14);
+  --accent-pick-border: rgba(96, 165, 250, 0.52);
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 18px;
@@ -913,6 +916,178 @@ select:focus-visible {
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--text-secondary);
+}
+
+/* --- 1-Tap-Bestückungsmodus (selectionPickMode) --- */
+
+.catalog-curate-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 2px 4px;
+}
+
+.catalog-curate-hint {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.catalog-curate-btn {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-pick-tint);
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  color: var(--accent-pick);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.catalog-curate-btn:active {
+  background-color: rgba(96, 165, 250, 0.24);
+}
+
+.catalog-curate-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.pick-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-pick-tint);
+  border: 1px solid var(--accent-pick-border);
+}
+
+.pick-mode-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pick-mode-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-mode-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-pick);
+  font-variant-numeric: tabular-nums;
+}
+
+.pick-done-btn {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-pick);
+  color: #0b1220;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.catalog-pick-row {
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.catalog-pick-row.is-picked {
+  border-color: var(--accent-pick-border);
+  background-color: rgba(96, 165, 250, 0.09);
+}
+
+.catalog-pick-row.is-picked-indirect {
+  border-color: rgba(96, 165, 250, 0.34);
+  border-style: dashed;
+  background-color: rgba(96, 165, 250, 0.04);
+}
+
+.catalog-pick-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.catalog-pick-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pick-via-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-elevated);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  color: var(--accent-pick);
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-check-circle {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.catalog-pick-row.is-picked .pick-check-circle {
+  background-color: var(--accent-pick);
+  border-color: var(--accent-pick);
+  color: #0b1220;
+}
+
+.pick-check-circle .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .catalog-subline {

@@ -1802,6 +1802,90 @@ export function addToSelection(
   return true;
 }
 
+export function getIndirectShopNamesForItem(appState, catalogItem, clientId) {
+  const id = getCatalogItemId(catalogItem);
+  if (!appState || !id || !clientId) return [];
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client) return [];
+
+  const names = [];
+  for (const shop of client.shops || []) {
+    if (shop.id === DEFAULT_SHOP_ID) continue;
+    if (Array.isArray(shop.selectionIds) && shop.selectionIds.includes(id)) {
+      names.push(shop.name);
+    }
+  }
+  return names;
+}
+
+export function applySelectionPickToggle(appState, catalogItem, target, clientId, shopId) {
+  if (!appState || !catalogItem || !clientId) return null;
+
+  if (target === 'shop') {
+    if (!shopId || shopId === DEFAULT_SHOP_ID) return null;
+    return applyToggleShopSelection(appState, catalogItem, clientId, shopId);
+  }
+
+  if (target === 'client') {
+    if (catalogItem.baseId === null) {
+      return {
+        itemId: getCatalogItemId(catalogItem),
+        clientId,
+        target: 'client',
+        selected: true,
+        immutableClientOnly: true,
+      };
+    }
+    return applyToggleClientSelection(appState, catalogItem, clientId);
+  }
+
+  return null;
+}
+
+export function toggleSelectionPickItem(
+  catalogItem,
+  target,
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  const result = applySelectionPickToggle(state, catalogItem, target, clientId, shopId);
+  if (!result) return null;
+  if (!result.immutableClientOnly) {
+    commit();
+  }
+  return result;
+}
+
+export function enterSelectionPickState(viewState, target, activeShopId) {
+  if (!viewState) return null;
+  const resolvedTarget =
+    target === 'shop' && activeShopId && activeShopId !== DEFAULT_SHOP_ID
+      ? 'shop'
+      : 'client';
+  viewState.selectionPickMode = true;
+  viewState.selectionPickTarget = resolvedTarget;
+  viewState.catalogScope = resolvedTarget;
+  return resolvedTarget;
+}
+
+export function exitSelectionPickState(
+  viewState,
+  activeShopId,
+  { keepTargetScope = true } = {}
+) {
+  if (!viewState) return;
+  const target = viewState.selectionPickTarget;
+  viewState.selectionPickMode = false;
+  viewState.selectionPickTarget = null;
+  if (keepTargetScope && target) {
+    viewState.catalogScope =
+      target === 'shop' && activeShopId && activeShopId !== DEFAULT_SHOP_ID
+        ? 'shop'
+        : 'client';
+    viewState.searchQuery = '';
+  }
+}
+
 // --- Multi-Zuweisung (Klienten & Geschäfte) ---
 
 export function resolveCatalogItemForClient(appState, catalogItem, targetClientId) {

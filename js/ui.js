@@ -22,6 +22,7 @@ import {
   formatQty,
   getActiveShop,
   getCatalogScopeCounts,
+  getIndirectShopNamesForItem,
   getListForShop,
   getOpenCountForShop,
   getPhotoCountForShop,
@@ -602,7 +603,9 @@ export function createUI(actions) {
 
     dom.searchInput.placeholder = isList
       ? 'Artikel suchen oder hinzufügen…'
-      : 'Katalog durchsuchen…';
+      : viewState.selectionPickMode
+        ? 'Gesamtkatalog durchsuchen…'
+        : 'Katalog durchsuchen…';
 
     if (dom.searchInput.value !== viewState.searchQuery) {
       dom.searchInput.value = viewState.searchQuery;
@@ -1079,53 +1082,119 @@ export function createUI(actions) {
     const mergedAll = mergeCatalogForClient(state, state.activeClientId);
 
     const hasNamedShop = Boolean(activeShop && activeShop.id !== DEFAULT_SHOP_ID);
+    const isPickMode = Boolean(viewState.selectionPickMode);
+    const pickTarget = isPickMode
+      ? viewState.selectionPickTarget === 'shop' && hasNamedShop
+        ? 'shop'
+        : 'client'
+      : null;
     const effectiveScope =
       viewState.catalogScope === 'shop' && !hasNamedShop
         ? 'client'
         : viewState.catalogScope || 'all';
     const counts = getCatalogScopeCounts(state, activeClient.id, activeShop.id);
-    const { primary, secondary } = searchCatalogWithFallback(
-      state,
-      activeClient.id,
-      activeShop.id,
-      effectiveScope,
-      viewState.searchQuery,
-      viewState.catalogCategory
-    );
+    const { primary, secondary } = isPickMode
+      ? searchCatalogWithFallback(
+          state,
+          activeClient.id,
+          activeShop.id,
+          'all',
+          viewState.searchQuery,
+          viewState.catalogCategory
+        )
+      : searchCatalogWithFallback(
+          state,
+          activeClient.id,
+          activeShop.id,
+          effectiveScope,
+          viewState.searchQuery,
+          viewState.catalogCategory
+        );
 
     const frag = document.createDocumentFragment();
 
-    // Sticky-Header: Ebenen-Umschalter + Kategorie-Chips / "+ Neu"
+    // Sticky-Header: Bestückungs-Banner ODER Ebenen-Umschalter (+ Aktionszeile) + Kategorie-Chips / "+ Neu"
     const stickyHeader = el('div', 'catalog-sticky-header');
 
-    const scopeBar = el('div', 'catalog-scope-bar');
-    scopeBar.setAttribute('role', 'tablist');
-    scopeBar.setAttribute('aria-label', 'Auswahllisten-Ebene wählen');
+    if (isPickMode) {
+      const banner = el('div', 'pick-mode-banner');
+      banner.setAttribute('role', 'region');
+      banner.setAttribute('aria-label', 'Bestückungsmodus aktiv');
 
-    const scopeOptions = hasNamedShop
-      ? [
-          { id: 'shop', label: activeShop.name, count: counts.shop },
-          { id: 'client', label: activeClient.name, count: counts.client },
-          { id: 'all', label: 'Gesamt', count: counts.all },
-        ]
-      : [
-          { id: 'client', label: activeClient.name, count: counts.client },
-          { id: 'all', label: 'Gesamt', count: counts.all },
-        ];
+      const titleWrap = el('div', 'pick-mode-title-wrap');
+      const dot = el('span', 'client-dot client-dot-sm');
+      dot.style.backgroundColor = activeClient.color;
+      const targetText =
+        pickTarget === 'shop'
+          ? `Bestücken: ${activeClient.name} → ${activeShop.name}`
+          : `Bestücken: ${activeClient.name}`;
+      const targetCount = pickTarget === 'shop' ? counts.shop : counts.client;
 
-    for (const opt of scopeOptions) {
-      const isActive = opt.id === effectiveScope;
-      const btn = el('button', 'catalog-scope-btn');
-      btn.type = 'button';
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(isActive));
-      if (isActive) btn.classList.add('is-active');
-      btn.append(
-        el('span', 'catalog-scope-label', opt.label),
-        el('span', 'catalog-scope-count', `(${opt.count})`)
+      titleWrap.append(
+        dot,
+        el('span', 'pick-mode-title', targetText),
+        el('span', 'pick-mode-count', `(${targetCount})`)
       );
-      btn.addEventListener('click', () => actions.onSelectCatalogScope(opt.id));
-      scopeBar.appendChild(btn);
+
+      const doneBtn = el('button', 'pick-done-btn', 'Fertig');
+      doneBtn.type = 'button';
+      doneBtn.addEventListener('click', () => actions.onExitSelectionPickMode());
+
+      banner.append(titleWrap, doneBtn);
+      stickyHeader.appendChild(banner);
+    } else {
+      const scopeBar = el('div', 'catalog-scope-bar');
+      scopeBar.setAttribute('role', 'tablist');
+      scopeBar.setAttribute('aria-label', 'Auswahllisten-Ebene wählen');
+
+      const scopeOptions = hasNamedShop
+        ? [
+            { id: 'shop', label: activeShop.name, count: counts.shop },
+            { id: 'client', label: activeClient.name, count: counts.client },
+            { id: 'all', label: 'Gesamt', count: counts.all },
+          ]
+        : [
+            { id: 'client', label: activeClient.name, count: counts.client },
+            { id: 'all', label: 'Gesamt', count: counts.all },
+          ];
+
+      for (const opt of scopeOptions) {
+        const isActive = opt.id === effectiveScope;
+        const btn = el('button', 'catalog-scope-btn');
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(isActive));
+        if (isActive) btn.classList.add('is-active');
+        btn.append(
+          el('span', 'catalog-scope-label', opt.label),
+          el('span', 'catalog-scope-count', `(${opt.count})`)
+        );
+        btn.addEventListener('click', () => actions.onSelectCatalogScope(opt.id));
+        scopeBar.appendChild(btn);
+      }
+
+      stickyHeader.appendChild(scopeBar);
+
+      // Schlanke Aktionszeile (~36 px) bei bereits befüllter Geschäfts- oder Klienten-Auswahlliste
+      const hasCuratedItemsInActiveScope =
+        (effectiveScope === 'shop' && counts.shop > 0) ||
+        (effectiveScope === 'client' && counts.client > 0);
+      if (hasCuratedItemsInActiveScope) {
+        const curateBar = el('div', 'catalog-curate-bar');
+        const curateLabel =
+          effectiveScope === 'shop'
+            ? `Auswahlliste „${activeShop.name}“`
+            : `Auswahlliste „${activeClient.name}“`;
+        const curateBtn = el('button', 'catalog-curate-btn');
+        curateBtn.type = 'button';
+        curateBtn.append(ICONS.plus(), el('span', '', 'Aus Gesamt'));
+        curateBtn.setAttribute('aria-label', `${curateLabel} aus Gesamtkatalog bestücken`);
+        curateBtn.addEventListener('click', () =>
+          actions.onEnterSelectionPickMode(effectiveScope)
+        );
+        curateBar.append(el('span', 'catalog-curate-hint', curateLabel), curateBtn);
+        stickyHeader.appendChild(curateBar);
+      }
     }
 
     const toolbar = el('div', 'catalog-toolbar');
@@ -1158,7 +1227,7 @@ export function createUI(actions) {
     );
 
     toolbar.append(strip, addNewBtn);
-    stickyHeader.append(scopeBar, toolbar);
+    stickyHeader.appendChild(toolbar);
     frag.appendChild(stickyHeader);
 
     const q = viewState.searchQuery.trim();
@@ -1275,15 +1344,87 @@ export function createUI(actions) {
       return li;
     }
 
+    function buildPickCatalogRow(item) {
+      const li = document.createElement('li');
+      const isClientOnly = item.baseId === null;
+      const indirectShops =
+        pickTarget === 'client'
+          ? getIndirectShopNamesForItem(state, item, activeClient.id)
+          : [];
+      const isDirectlyPicked =
+        pickTarget === 'shop'
+          ? isItemInShopSelection(state, item, activeClient.id, activeShop.id)
+          : isClientOnly || isItemInClientSelection(state, item, activeClient.id);
+      const isIndirectOnly =
+        pickTarget === 'client' && !isDirectlyPicked && indirectShops.length > 0;
+
+      const btn = el('button', 'catalog-pick-row');
+      btn.type = 'button';
+      if (isDirectlyPicked) {
+        btn.classList.add('is-picked');
+      } else if (isIndirectOnly) {
+        btn.classList.add('is-picked-indirect');
+      }
+      btn.setAttribute('aria-pressed', String(isDirectlyPicked));
+      const targetName = pickTarget === 'shop' ? activeShop.name : activeClient.name;
+      btn.setAttribute(
+        'aria-label',
+        isDirectlyPicked
+          ? `${item.name} aus Auswahlliste „${targetName}“ entfernen`
+          : `${item.name} in Auswahlliste „${targetName}“ aufnehmen`
+      );
+
+      const content = el('div', 'catalog-pick-content');
+      const titleLine = el('div', 'row-title-line');
+      if (item.source === 'override' || item.source === 'client') {
+        const titleDot = el('span', 'client-dot client-dot-sm');
+        titleDot.style.backgroundColor = activeClient.color;
+        titleLine.appendChild(titleDot);
+      }
+      titleLine.appendChild(el('span', 'row-name', item.name));
+      content.appendChild(titleLine);
+
+      if (item.note && item.note.trim().length > 0) {
+        content.appendChild(el('span', 'row-note', item.note.trim()));
+      }
+
+      const meta = el('div', 'catalog-pick-meta');
+      if (pickTarget === 'client') {
+        if (indirectShops.length > 0) {
+          const viaText =
+            indirectShops.length <= 2
+              ? `via ${indirectShops.join(', ')}`
+              : `via ${indirectShops[0]} +${indirectShops.length - 1}`;
+          const viaBadge = el('span', 'pick-via-badge', viaText);
+          viaBadge.setAttribute('title', `Bereits in: ${indirectShops.join(', ')}`);
+          meta.appendChild(viaBadge);
+        } else if (isClientOnly) {
+          meta.appendChild(el('span', 'pick-via-badge', 'Eigener'));
+        }
+      }
+
+      const checkCircle = el('span', 'pick-check-circle');
+      checkCircle.setAttribute('aria-hidden', 'true');
+      if (isDirectlyPicked) {
+        checkCircle.appendChild(ICONS.check());
+      }
+      meta.appendChild(checkCircle);
+
+      btn.append(content, meta);
+      btn.addEventListener('click', () => actions.onTogglePickSelectionItem(item));
+      li.appendChild(btn);
+      return li;
+    }
+
     if (primary.length > 0) {
       const ul = el('ul', 'item-list');
       for (const item of primary) {
-        ul.appendChild(buildCatalogRow(item));
+        ul.appendChild(isPickMode ? buildPickCatalogRow(item) : buildCatalogRow(item));
       }
       frag.appendChild(ul);
     }
 
-    if (secondary.length > 0) {
+    if (!isPickMode && secondary.length > 0) {
       const divider = el('div', 'catalog-section-divider');
       divider.append(
         el('span', '', 'Weitere Treffer im Gesamtkatalog'),
@@ -1299,7 +1440,7 @@ export function createUI(actions) {
     }
 
     if (primary.length === 0 && secondary.length === 0 && !q) {
-      if (effectiveScope !== 'all' && viewState.catalogCategory === 'all') {
+      if (!isPickMode && effectiveScope !== 'all' && viewState.catalogCategory === 'all') {
         const scopeName =
           effectiveScope === 'shop' ? activeShop.name : activeClient.name;
         const emptyScope = el('section', 'empty-state');
@@ -1311,13 +1452,15 @@ export function createUI(actions) {
           el(
             'p',
             'empty-state-desc',
-            'Ordne häufig gekaufte Artikel über ≡+ aus dem Gesamtkatalog zu.'
+            'Tippe unten auf den Button, um Artikel per 1-Tap aus dem Gesamtkatalog auszuwählen.'
           )
         );
         const actWrap = el('div', 'empty-state-actions');
         const toAllBtn = el('button', 'btn btn-primary', 'Artikel aus Gesamt zuordnen');
         toAllBtn.type = 'button';
-        toAllBtn.addEventListener('click', () => actions.onSelectCatalogScope('all'));
+        toAllBtn.addEventListener('click', () =>
+          actions.onEnterSelectionPickMode(effectiveScope)
+        );
         actWrap.appendChild(toAllBtn);
         emptyScope.appendChild(actWrap);
         frag.appendChild(emptyScope);
@@ -1328,7 +1471,9 @@ export function createUI(actions) {
           el(
             'p',
             'empty-state-desc',
-            'Wähle eine andere Kategorie oder wechsle auf „Gesamt“.'
+            isPickMode
+              ? 'Wähle eine andere Kategorie oder tippe oben auf „+ Neu“.'
+              : 'Wähle eine andere Kategorie oder wechsle auf „Gesamt“.'
           )
         );
         frag.appendChild(emptyCat);
@@ -2001,7 +2146,15 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Katalog-Artikel / Klienten-Override Editor ---
 
-  function openCatalogItemSheet({ mode, item, initialName = '', activeClient, activeShop, learnedCategories }) {
+  function openCatalogItemSheet({
+    mode,
+    item,
+    initialName = '',
+    activeClient,
+    activeShop,
+    learnedCategories,
+    pickTarget = null,
+  }) {
     const isNew = mode === 'new';
     const isBaseOrOverride = !isNew && Boolean(item?.baseId);
     const title = isNew
@@ -2192,9 +2345,11 @@ export function createUI(actions) {
           alsoAddToSelectionCheck.type = 'checkbox';
           alsoAddToSelectionCheck.checked = true;
           const selectionTargetText =
-            activeShop && activeShop.id !== DEFAULT_SHOP_ID
-              ? `In Auswahlliste „${activeShop.name}“ aufnehmen`
-              : `In Auswahlliste „${activeClient.name}“ aufnehmen`;
+            pickTarget === 'client'
+              ? `In Auswahlliste „${activeClient.name}“ aufnehmen`
+              : activeShop && activeShop.id !== DEFAULT_SHOP_ID
+                ? `In Auswahlliste „${activeShop.name}“ aufnehmen`
+                : `In Auswahlliste „${activeClient.name}“ aufnehmen`;
           selLabel.append(alsoAddToSelectionCheck, el('span', '', selectionTargetText));
           form.appendChild(selLabel);
 

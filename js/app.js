@@ -13,6 +13,8 @@ const viewState = {
   searchQuery: '',
   catalogCategory: 'all',
   catalogScope: 'all', // 'shop' | 'client' | 'all'
+  selectionPickMode: false,
+  selectionPickTarget: null, // 'shop' | 'client' | null
   suggestionsOpen: false,
 };
 
@@ -20,6 +22,13 @@ let ui = null;
 let photoViewer = null;
 let photoFileInput = null;
 let backupFileInput = null;
+
+function resetSelectionPickMode() {
+  if (!viewState.selectionPickMode) return;
+  store.exitSelectionPickState(viewState, store.getActiveShop()?.id, {
+    keepTargetScope: false,
+  });
+}
 
 function syncCatalogScopeFallback() {
   const state = store.getState();
@@ -56,6 +65,7 @@ function handleAddResultFeedback(result) {
 const actions = {
   onSwitchTab(tab) {
     if (viewState.activeTab === tab) return;
+    resetSelectionPickMode();
     viewState.activeTab = tab;
     viewState.suggestionsOpen = false;
     renderApp();
@@ -88,7 +98,11 @@ const actions = {
       const normQ = normalizeItemName(query);
       const exact = merged.find((m) => normalizeItemName(m.name) === normQ);
       if (exact) {
-        actions.onToggleCatalogItem(exact);
+        if (viewState.selectionPickMode) {
+          actions.onTogglePickSelectionItem(exact);
+        } else {
+          actions.onToggleCatalogItem(exact);
+        }
       } else {
         actions.onOpenNewCatalogItem(query);
       }
@@ -171,6 +185,30 @@ const actions = {
     renderApp();
   },
 
+  onEnterSelectionPickMode(target) {
+    store.enterSelectionPickState(viewState, target, store.getActiveShop()?.id);
+    renderApp();
+  },
+
+  onExitSelectionPickMode() {
+    store.exitSelectionPickState(viewState, store.getActiveShop()?.id, {
+      keepTargetScope: true,
+    });
+    renderApp();
+  },
+
+  onTogglePickSelectionItem(catalogItem) {
+    const target = viewState.selectionPickTarget;
+    if (!viewState.selectionPickMode || !target) return;
+    const res = store.toggleSelectionPickItem(catalogItem, target);
+    if (res?.immutableClientOnly) {
+      const clientName = store.getActiveClient()?.name || 'Klient';
+      ui.showSnackbar(`Eigene Artikel sind immer in „${clientName}“ enthalten`, {
+        durationMs: 2200,
+      });
+    }
+  },
+
   onToggleItemCheck(item) {
     const nextStatus = item.status === 'open' ? 'done' : 'open';
     const res = store.setItemStatus(item.id, nextStatus);
@@ -215,6 +253,7 @@ const actions = {
 
   onSelectShop(shopId) {
     photoViewer?.close();
+    resetSelectionPickMode();
     store.setActiveShop(shopId);
     syncCatalogScopeFallback();
     viewState.suggestionsOpen = false;
@@ -228,6 +267,7 @@ const actions = {
   onAddShop(name) {
     const res = store.addShop({ name, switchTo: true });
     if (res?.shop) {
+      resetSelectionPickMode();
       syncCatalogScopeFallback();
       renderApp();
       ui.showSnackbar(`Geschäft „${res.shop.name}“ aktiv`, { durationMs: 2000 });
@@ -241,6 +281,7 @@ const actions = {
   onDeleteShop(shopId) {
     const deleted = store.deleteShop(shopId);
     if (deleted) {
+      resetSelectionPickMode();
       syncCatalogScopeFallback();
       renderApp();
       ui.showSnackbar('Geschäft gelöscht', { durationMs: 2200 });
@@ -314,6 +355,7 @@ const actions = {
 
   onSelectClient(clientId) {
     photoViewer?.close();
+    resetSelectionPickMode();
     store.setActiveClient(clientId);
     syncCatalogScopeFallback();
     viewState.suggestionsOpen = false;
@@ -321,6 +363,7 @@ const actions = {
   },
 
   onAddClient({ name, color }) {
+    resetSelectionPickMode();
     store.addClient({ name, color, switchTo: true });
     syncCatalogScopeFallback();
     renderApp();
@@ -334,6 +377,7 @@ const actions = {
   onDeleteClient(clientId) {
     const deleted = store.deleteClient(clientId);
     if (deleted) {
+      resetSelectionPickMode();
       syncCatalogScopeFallback();
       renderApp();
       ui.showSnackbar('Klient gelöscht', { durationMs: 2400 });
@@ -348,6 +392,7 @@ const actions = {
       activeClient: store.getActiveClient(),
       activeShop: store.getActiveShop(),
       learnedCategories: store.getState().learnedCategories,
+      pickTarget: viewState.selectionPickMode ? viewState.selectionPickTarget : null,
     });
   },
 
@@ -401,11 +446,11 @@ const actions = {
 
       const createdId = catalogRef?.baseId || catalogRef?.clientItemId || null;
       if (payload.alsoAddToSelection && createdId) {
-        store.addToSelection(
-          createdId,
-          activeClientId,
-          store.getActiveShop(activeClientId)?.id
-        );
+        const targetShopForSelection =
+          viewState.selectionPickMode && viewState.selectionPickTarget === 'client'
+            ? store.DEFAULT_SHOP_ID
+            : store.getActiveShop(activeClientId)?.id;
+        store.addToSelection(createdId, activeClientId, targetShopForSelection);
       }
 
       if (payload.alsoAddToList && catalogRef) {
@@ -515,6 +560,7 @@ const actions = {
     photoViewer?.close();
     try {
       await store.applyImportedState(validatedState);
+      resetSelectionPickMode();
       syncCatalogScopeFallback();
       viewState.searchQuery = '';
       viewState.suggestionsOpen = false;
