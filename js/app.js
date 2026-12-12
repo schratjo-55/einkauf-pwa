@@ -16,7 +16,17 @@ const viewState = {
   selectionPickMode: false,
   selectionPickTarget: null, // 'shop' | 'client' | null
   suggestionsOpen: false,
+  photoCountsByKey: {},
 };
+
+async function syncPhotoCounts() {
+  try {
+    viewState.photoCountsByKey = await store.getAllScanPhotoCounts();
+  } catch (err) {
+    console.warn('Foto-Zähler konnten nicht aktualisiert werden:', err);
+  }
+  renderApp();
+}
 
 let ui = null;
 let photoViewer = null;
@@ -261,7 +271,7 @@ const actions = {
   },
 
   onOpenShopsSheet() {
-    ui.openShopsSheet(store.getState());
+    ui.openShopsSheet(store.getState(), viewState);
   },
 
   onAddShop(name) {
@@ -283,7 +293,7 @@ const actions = {
     if (deleted) {
       resetSelectionPickMode();
       syncCatalogScopeFallback();
-      renderApp();
+      syncPhotoCounts();
       ui.showSnackbar('Geschäft gelöscht', { durationMs: 2200 });
     }
   },
@@ -342,6 +352,7 @@ const actions = {
   onClearShoppingList() {
     const result = store.clearShoppingList();
     if (!result) return;
+    syncPhotoCounts();
     ui.showSnackbar('Einkaufsliste geleert', {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
@@ -353,12 +364,13 @@ const actions = {
             await store.restoreScanPhotos(photos);
           }
         }
+        await syncPhotoCounts();
       },
     });
   },
 
   onOpenClientsSheet() {
-    ui.openClientsSheet(store.getState());
+    ui.openClientsSheet(store.getState(), viewState);
   },
 
   onReorderClients(orderedClientIds) {
@@ -417,7 +429,7 @@ const actions = {
     if (deleted) {
       resetSelectionPickMode();
       syncCatalogScopeFallback();
-      renderApp();
+      syncPhotoCounts();
       ui.showSnackbar('Klient gelöscht', { durationMs: 2400 });
     }
   },
@@ -434,14 +446,38 @@ const actions = {
     });
   },
 
-  onOpenCatalogItemEditor(catalogItem) {
+  onOpenCatalogItemEditor(catalogItem, catalogScope = 'all') {
     ui.openCatalogItemSheet({
       mode: 'edit',
       item: catalogItem,
       activeClient: store.getActiveClient(),
       activeShop: store.getActiveShop(),
       learnedCategories: store.getState().learnedCategories,
+      catalogScope,
     });
+  },
+
+  onRemoveFromShopSelection(catalogItem, clientId, shopId) {
+    const res = store.removeItemFromShopSelection(clientId, shopId, catalogItem);
+    if (!res) return;
+    ui.showSnackbar(`„${catalogItem.name}“ aus „${res.shopName}“ entfernt`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.restoreCatalogSnapshot(res.snapshot),
+    });
+  },
+
+  onRemoveFromClientSelection(catalogItem, clientId) {
+    const res = store.removeItemFromClientSelection(clientId, catalogItem);
+    if (!res) return;
+    ui.showSnackbar(
+      `„${catalogItem.name}“ aus „${res.clientName}“ entfernt (Gesamtkatalog bleibt)`,
+      {
+        undoLabel: 'Rückgängig',
+        durationMs: 4500,
+        onUndo: () => store.restoreCatalogSnapshot(res.snapshot),
+      }
+    );
   },
 
   onOpenAssignSelectionsSheet(catalogItem) {
@@ -602,7 +638,7 @@ const actions = {
       syncCatalogScopeFallback();
       viewState.searchQuery = '';
       viewState.suggestionsOpen = false;
-      renderApp();
+      await syncPhotoCounts();
       ui.showSnackbar('Backup erfolgreich importiert', { durationMs: 2800 });
     } catch (err) {
       console.error('Backup-Import fehlgeschlagen:', err);
@@ -682,6 +718,7 @@ async function handlePhotoFileSelected(file) {
       width,
       height,
     });
+    await syncPhotoCounts();
     const photos = await store.getScanPhotosForShop(client.id, shop.id);
     const title =
       shop.id === store.DEFAULT_SHOP_ID
@@ -803,6 +840,7 @@ async function bootstrap() {
       const client = store.getActiveClient();
       const shop = store.getActiveShop();
       await store.deleteScanPhoto(photoId);
+      await syncPhotoCounts();
       if (!client || !shop) {
         photoViewer.close();
         return;
@@ -837,11 +875,14 @@ async function bootstrap() {
     });
   }
 
-  store.subscribe(() => renderApp());
+  store.subscribe(() => {
+    viewState.photoCountsByKey = store.getPhotoCountsSnapshot();
+    renderApp();
+  });
   try {
     await store.init();
     syncCatalogScopeFallback();
-    renderApp();
+    await syncPhotoCounts();
   } catch (err) {
     console.error('Initialisierung fehlgeschlagen:', err);
     ui.showSnackbar('Lokale Datenbank konnte nicht geladen werden.', {

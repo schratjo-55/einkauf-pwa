@@ -2800,6 +2800,51 @@ select:focus-visible {
   text-overflow: ellipsis;
 }
 
+/* --- Gezieltes Entfernen & Katalog-Links-Swipe (v12) --- */
+
+.swipe-bg-left.is-remove {
+  background-color: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.swipe-item.is-threshold-left .swipe-bg-left.is-remove {
+  background-color: var(--accent-danger);
+  color: #ffffff;
+}
+
+.catalog-row.is-swipeable {
+  position: relative;
+  z-index: 1;
+  touch-action: pan-y;
+}
+
+.swipe-item.is-swiping-left .catalog-row {
+  will-change: transform;
+}
+
+.catalog-row.is-animating {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-warn-soft {
+  background-color: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+.btn-warn-soft:active {
+  background-color: rgba(245, 158, 11, 0.28);
+}
+
+.sheet-danger-zone {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

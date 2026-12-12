@@ -783,8 +783,16 @@ function idbGetAllPhotosByClient(clientId) {
   });
 }
 
-function photoCountKey(clientId, shopId) {
+export function photoCountKey(clientId, shopId) {
   return `${clientId}::${shopId || DEFAULT_SHOP_ID}`;
+}
+
+export function getPhotoCountsSnapshot() {
+  const obj = {};
+  for (const [k, v] of photoCountMap.entries()) {
+    if (v > 0) obj[k] = v;
+  }
+  return obj;
 }
 
 export function refreshPhotoCounts() {
@@ -815,6 +823,91 @@ export function refreshPhotoCounts() {
     };
     tx.onerror = () => reject(tx.error);
   });
+}
+
+/**
+ * Leichtgewichtige Abfrage aller Foto-Zettel-Anzahlen pro "${clientId}::${shopId}"
+ * aus IndexedDB (ohne Decodierung der binären Blobs).
+ */
+export async function getAllScanPhotoCounts() {
+  await photoWriteQueue;
+  await refreshPhotoCounts();
+  return getPhotoCountsSnapshot();
+}
+
+export function getPhotoCountFromMap(photoCountsByKey, clientId, shopId = DEFAULT_SHOP_ID) {
+  if (!clientId) return 0;
+  const key = photoCountKey(clientId, shopId);
+  if (photoCountsByKey instanceof Map) {
+    return Number(photoCountsByKey.get(key)) || 0;
+  }
+  if (photoCountsByKey && typeof photoCountsByKey === 'object') {
+    return Number(photoCountsByKey[key]) || 0;
+  }
+  return photoCountMap.get(key) || 0;
+}
+
+export function getPhotoCountForClient(clientId, photoCountsByKey) {
+  if (!clientId) return 0;
+  const prefix = `${clientId}::`;
+  let total = 0;
+  if (photoCountsByKey instanceof Map) {
+    for (const [k, v] of photoCountsByKey.entries()) {
+      if (typeof k === 'string' && k.startsWith(prefix)) {
+        total += Number(v) || 0;
+      }
+    }
+    return total;
+  }
+  if (photoCountsByKey && typeof photoCountsByKey === 'object') {
+    for (const [k, v] of Object.entries(photoCountsByKey)) {
+      if (k.startsWith(prefix)) {
+        total += Number(v) || 0;
+      }
+    }
+    return total;
+  }
+  for (const [k, v] of photoCountMap.entries()) {
+    if (k.startsWith(prefix)) {
+      total += Number(v) || 0;
+    }
+  }
+  return total;
+}
+
+/**
+ * Pure Badge-Berechnung für ein einzelnes Geschäft: offene Artikel + gespeicherte Foto-Zettel.
+ */
+export function computeShopBadgeCount(appState, clientId, shopId = DEFAULT_SHOP_ID, photoCountsByKey) {
+  if (!appState || !clientId) return 0;
+  const targetShop = shopId || DEFAULT_SHOP_ID;
+  const list = Array.isArray(appState.shoppingLists?.[clientId])
+    ? appState.shoppingLists[clientId]
+    : [];
+  let openCount = 0;
+  for (const item of list) {
+    if ((item.shopId || DEFAULT_SHOP_ID) === targetShop && item.status === 'open') {
+      openCount += 1;
+    }
+  }
+  const photoCount = getPhotoCountFromMap(photoCountsByKey, clientId, targetShop);
+  return openCount + photoCount;
+}
+
+/**
+ * Pure Badge-Berechnung für einen Klienten: offene Artikel + gespeicherte Foto-Zettel über alle Geschäfte.
+ */
+export function computeClientBadgeCount(appState, clientId, photoCountsByKey) {
+  if (!appState || !clientId) return 0;
+  const list = Array.isArray(appState.shoppingLists?.[clientId])
+    ? appState.shoppingLists[clientId]
+    : [];
+  let openCount = 0;
+  for (const item of list) {
+    if (item.status === 'open') openCount += 1;
+  }
+  const photoCount = getPhotoCountForClient(clientId, photoCountsByKey);
+  return openCount + photoCount;
 }
 
 export function getPhotoCountForShop(
@@ -1698,6 +1791,148 @@ export function applyRestoreCatalogSnapshot(appState, snapshot) {
 
 export function deleteBaseItem(baseId) {
   const result = applyDeleteBaseItem(state, baseId);
+  if (!result) return null;
+  commit();
+  return result;
+}
+
+export function deleteCatalogItem(item) {
+  if (!item) return null;
+  if (item.baseId) return deleteBaseItem(item.baseId);
+  if (item.clientItemId) return deleteClientItem(item.clientItemId);
+  return null;
+}
+
+/**
+ * Pure Funktion (v12): Entfernt itemId ausschließlich aus shop.selectionIds dieses einen Geschäfts.
+ * baseCatalog, client.selectionIds sowie alle anderen Geschäfte und Klienten bleiben unberührt.
+ */
+export function applyRemoveItemFromShopSelection(appState, clientId, shopId, itemOrId) {
+  const itemId = typeof itemOrId === 'string' ? itemOrId : getCatalogItemId(itemOrId);
+  if (!appState || !clientId || !shopId || !itemId) return null;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  const shop = client?.shops?.find((s) => s.id === shopId);
+  if (!shop || !Array.isArray(shop.selectionIds) || !shop.selectionIds.includes(itemId)) {
+    return null;
+  }
+
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog),
+    clientCatalog: cloneDeep(appState.clientCatalog),
+    shoppingLists: cloneDeep(appState.shoppingLists),
+    clients: cloneDeep(appState.clients),
+  };
+
+  shop.selectionIds = shop.selectionIds.filter((id) => id !== itemId);
+
+  return {
+    itemId,
+    clientId,
+    shopId: shop.id,
+    shopName: shop.name,
+    snapshot,
+  };
+}
+
+export function removeItemFromShopSelection(clientId, shopId, itemOrId) {
+  const result = applyRemoveItemFromShopSelection(state, clientId, shopId, itemOrId);
+  if (!result) return null;
+  commit();
+  return result;
+}
+
+/**
+ * Pure Funktion (v12): Entfernt itemId aus client.selectionIds sowie aus allen shop.selectionIds
+ * dieses Klienten, ohne baseCatalog (Gesamt) oder andere Klienten zu verändern.
+ * Sonderfall baseId === null (rein klientenspezifischer Artikel): wird vor dem Entkoppeln
+ * duplikatfrei in baseCatalog übernommen, damit er in Gesamt erhalten bleibt.
+ */
+export function applyRemoveItemFromClientSelection(appState, clientId, itemOrId) {
+  const itemId = typeof itemOrId === 'string' ? itemOrId : getCatalogItemId(itemOrId);
+  if (!appState || !clientId || !itemId) return null;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client) return null;
+
+  const clientOnlyEntry = (appState.clientCatalog || []).find(
+    (entry) => entry.id === itemId && entry.clientId === clientId && !entry.baseRefId
+  );
+  const inClientSel = Array.isArray(client.selectionIds) && client.selectionIds.includes(itemId);
+  const inAnyShopSel = (client.shops || []).some(
+    (shop) => Array.isArray(shop.selectionIds) && shop.selectionIds.includes(itemId)
+  );
+
+  if (!clientOnlyEntry && !inClientSel && !inAnyShopSel) {
+    return null;
+  }
+
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog),
+    clientCatalog: cloneDeep(appState.clientCatalog),
+    shoppingLists: cloneDeep(appState.shoppingLists),
+    clients: cloneDeep(appState.clients),
+  };
+
+  if (Array.isArray(client.selectionIds)) {
+    client.selectionIds = client.selectionIds.filter((id) => id !== itemId);
+  }
+  for (const shop of client.shops || []) {
+    if (Array.isArray(shop.selectionIds)) {
+      shop.selectionIds = shop.selectionIds.filter((id) => id !== itemId);
+    }
+  }
+
+  let promotedBaseId = null;
+  if (clientOnlyEntry) {
+    if (!Array.isArray(appState.baseCatalog)) appState.baseCatalog = [];
+    const existingBase = appState.baseCatalog.find((b) =>
+      sameNameDeAT(b.name, clientOnlyEntry.name)
+    );
+    if (existingBase) {
+      promotedBaseId = existingBase.id;
+    } else {
+      const now = Date.now();
+      const unit = normalizeUnit(clientOnlyEntry.unit);
+      const promoted = {
+        id: createId('base'),
+        name: String(clientOnlyEntry.name || '').trim(),
+        category: isValidCategory(clientOnlyEntry.category)
+          ? clientOnlyEntry.category
+          : detectCategory(clientOnlyEntry.name, appState.learnedCategories || {}),
+        defaultQty: sanitizeQty(clientOnlyEntry.defaultQty ?? 1, unit),
+        unit,
+        note: String(clientOnlyEntry.note ?? '').trim(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      appState.baseCatalog.push(promoted);
+      promotedBaseId = promoted.id;
+    }
+
+    appState.clientCatalog = (appState.clientCatalog || []).filter(
+      (entry) => entry.id !== clientOnlyEntry.id
+    );
+
+    const clientList = appState.shoppingLists?.[clientId];
+    if (Array.isArray(clientList)) {
+      for (const entry of clientList) {
+        if (entry.catalogRef?.clientItemId === clientOnlyEntry.id) {
+          entry.catalogRef = { baseId: promotedBaseId, clientItemId: null };
+        }
+      }
+    }
+  }
+
+  return {
+    itemId,
+    promotedBaseId,
+    clientId,
+    clientName: client.name,
+    snapshot,
+  };
+}
+
+export function removeItemFromClientSelection(clientId, itemOrId) {
+  const result = applyRemoveItemFromClientSelection(state, clientId, itemOrId);
   if (!result) return null;
   commit();
   return result;

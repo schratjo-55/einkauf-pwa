@@ -18,9 +18,12 @@ import {
   UNITS,
   analyzeBulkImport,
   canDecreaseQty,
+  computeClientBadgeCount,
+  computeShopBadgeCount,
   formatNumberDeAT,
   formatQty,
   getActiveShop,
+  getCatalogItemId,
   getCatalogScopeCounts,
   getCompleteShoppingButtonState,
   getIndirectShopNamesForItem,
@@ -28,6 +31,7 @@ import {
   getOpenCountForShop,
   getOrderedCategories,
   getPhotoCountForShop,
+  getPhotoCountFromMap,
   hasCustomShopCategoryOrder,
   isItemInActiveCuratedSelection,
   isItemInClientSelection,
@@ -982,7 +986,7 @@ export function createUI(actions) {
 
   // --- Rendering: Header, Geschäfts-Leiste & Chrome ---
 
-  function renderShopBar(state) {
+  function renderShopBar(state, viewState = {}) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
     if (!activeClient) return;
@@ -997,7 +1001,12 @@ export function createUI(actions) {
 
     for (const shop of activeClient.shops || []) {
       const isActive = shop.id === activeShop.id;
-      const openCount = getOpenCountForShop(activeClient.id, shop.id);
+      const badgeCount = computeShopBadgeCount(
+        state,
+        activeClient.id,
+        shop.id,
+        viewState.photoCountsByKey
+      );
       const btn = el('button', 'shop-chip');
       btn.type = 'button';
       btn.dataset.shopId = shop.id;
@@ -1006,8 +1015,8 @@ export function createUI(actions) {
       if (isActive) btn.classList.add('is-active');
 
       btn.appendChild(el('span', '', shop.name));
-      if (openCount > 0) {
-        btn.appendChild(el('span', 'shop-chip-count', String(openCount)));
+      if (badgeCount > 0) {
+        btn.appendChild(el('span', 'shop-chip-count', String(badgeCount)));
       }
       btn.addEventListener('click', () => actions.onSelectShop(shop.id));
       strip.appendChild(btn);
@@ -1042,11 +1051,20 @@ export function createUI(actions) {
     }
 
     const activeShop = getActiveShop(state.activeClientId);
-    const openCount = getOpenCountForShop(state.activeClientId, activeShop.id);
-    const photoCount = getPhotoCountForShop(state.activeClientId, activeShop.id);
+    const listBadgeCount = computeShopBadgeCount(
+      state,
+      state.activeClientId,
+      activeShop.id,
+      viewState.photoCountsByKey
+    );
+    const photoCount = getPhotoCountFromMap(
+      viewState.photoCountsByKey,
+      state.activeClientId,
+      activeShop.id
+    );
 
-    dom.badgeList.textContent = String(openCount);
-    dom.badgeList.hidden = openCount === 0;
+    dom.badgeList.textContent = String(listBadgeCount);
+    dom.badgeList.hidden = listBadgeCount === 0;
 
     dom.badgePhotos.textContent = String(photoCount);
     dom.badgePhotos.hidden = photoCount === 0;
@@ -1677,6 +1695,155 @@ export function createUI(actions) {
     dom.mainContent.replaceChildren(frag);
   }
 
+  /**
+   * Scroll-sicherer Links-Swipe für Katalog-Karten in den Scopes <Geschäft> und <Klient> (v12).
+   * - Kein setPointerCapture und kein preventDefault bei pointerdown.
+   * - Achsen-Lock erst ab |dx| > 10px && |dx| > |dy| * 1.3 (nur nach links).
+   * - Bei pointercancel sauberer Reset ohne hängende Zustände.
+   */
+  function attachCatalogLeftSwipe(li, rowEl, { onSwipeRemove }) {
+    const LOCK_PX = 10;
+    const AXIS_RATIO = 1.3;
+    const THRESHOLD_PX = 72;
+    const MAX_PX = 128;
+
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let currentDx = 0;
+    let gestureState = 'idle'; // 'idle' | 'pending' | 'horizontal' | 'vertical'
+    let crossedThreshold = false;
+    let suppressClickUntil = 0;
+
+    function resetVisual(animate) {
+      li.classList.remove('is-swiping-left', 'is-threshold-left');
+      if (animate) {
+        rowEl.classList.add('is-animating');
+      } else {
+        rowEl.classList.remove('is-animating');
+      }
+      rowEl.style.transform = '';
+    }
+
+    rowEl.addEventListener(
+      'click',
+      (e) => {
+        if (Date.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true
+    );
+
+    rowEl.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('.catalog-row-actions')) return;
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      currentDx = 0;
+      gestureState = 'pending';
+      crossedThreshold = false;
+      rowEl.classList.remove('is-animating');
+    });
+
+    rowEl.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId || gestureState === 'idle' || gestureState === 'vertical') {
+        return;
+      }
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
+
+      if (gestureState === 'pending') {
+        if (absDy >= 6 && absDy > absDx) {
+          gestureState = 'vertical';
+          pointerId = null;
+          resetVisual(false);
+          return;
+        }
+        if (absDx < LOCK_PX && absDy < LOCK_PX) return;
+        if (dx < 0 && absDx > absDy * AXIS_RATIO) {
+          gestureState = 'horizontal';
+          try {
+            rowEl.setPointerCapture(pointerId);
+          } catch {
+            // ignore
+          }
+        } else {
+          gestureState = 'vertical';
+          pointerId = null;
+          resetVisual(false);
+          return;
+        }
+      }
+
+      let clampedDx = Math.min(0, dx);
+      if (clampedDx < -MAX_PX) {
+        clampedDx = -MAX_PX + (clampedDx + MAX_PX) * 0.2;
+      }
+
+      currentDx = clampedDx;
+      rowEl.style.transform = `translate3d(${clampedDx}px, 0, 0)`;
+
+      const isLeft = clampedDx < 0;
+      const hitLeft = clampedDx < -THRESHOLD_PX;
+      li.classList.toggle('is-swiping-left', isLeft);
+      li.classList.toggle('is-threshold-left', hitLeft);
+
+      if (hitLeft && !crossedThreshold) {
+        crossedThreshold = true;
+        navigator.vibrate?.(12);
+      } else if (!hitLeft) {
+        crossedThreshold = false;
+      }
+    });
+
+    function finishGesture(cancelled) {
+      if (pointerId === null) return;
+      const capturedId = pointerId;
+      const wasHorizontal = gestureState === 'horizontal';
+      const finalDx = currentDx;
+
+      pointerId = null;
+      gestureState = 'idle';
+      currentDx = 0;
+
+      if (wasHorizontal && typeof rowEl.releasePointerCapture === 'function') {
+        try {
+          if (!rowEl.hasPointerCapture || rowEl.hasPointerCapture(capturedId)) {
+            rowEl.releasePointerCapture(capturedId);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (wasHorizontal) {
+        suppressClickUntil = Date.now() + 250;
+      }
+
+      if (!cancelled && wasHorizontal && finalDx < -THRESHOLD_PX) {
+        resetVisual(false);
+        onSwipeRemove?.();
+        return;
+      }
+
+      resetVisual(true);
+    }
+
+    rowEl.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finishGesture(false);
+    });
+    rowEl.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== pointerId) return;
+      finishGesture(true);
+    });
+  }
+
   // --- Rendering: Tab 2 Auswahlliste (dreistufig kuratiert + 1-Tap-Toggle + übergreifende Suche) ---
 
   function renderCatalogView(state, viewState) {
@@ -1870,12 +2037,13 @@ export function createUI(actions) {
       return;
     }
 
-    function buildCatalogRow(item) {
+    function buildCatalogRow(item, { allowSwipeRemove = false, rowScope = effectiveScope } = {}) {
       const onList = findListItemForCatalog(shopList, item);
       const isOpenOnList = Boolean(onList && onList.status === 'open');
 
-      const li = el('li', 'catalog-row');
-      if (isOpenOnList) li.classList.add('is-on-list');
+      const rowEl = el(allowSwipeRemove ? 'div' : 'li', 'catalog-row');
+      if (allowSwipeRemove) rowEl.classList.add('is-swipeable');
+      if (isOpenOnList) rowEl.classList.add('is-on-list');
 
       const mainBtn = el('button', 'catalog-row-main');
       mainBtn.type = 'button';
@@ -1940,7 +2108,7 @@ export function createUI(actions) {
       editBtn.setAttribute('aria-label', `${item.name} bearbeiten`);
       editBtn.setAttribute('title', 'Bearbeiten');
       editBtn.appendChild(ICONS.edit());
-      editBtn.addEventListener('click', () => actions.onOpenCatalogItemEditor(item));
+      editBtn.addEventListener('click', () => actions.onOpenCatalogItemEditor(item, rowScope));
 
       actionsWrap.append(assignBtn, editBtn);
 
@@ -1948,10 +2116,32 @@ export function createUI(actions) {
         const checkCircle = el('span', 'catalog-check-circle');
         checkCircle.setAttribute('aria-hidden', 'true');
         checkCircle.appendChild(ICONS.check());
-        li.append(mainBtn, checkCircle, actionsWrap);
+        rowEl.append(mainBtn, checkCircle, actionsWrap);
       } else {
-        li.append(mainBtn, actionsWrap);
+        rowEl.append(mainBtn, actionsWrap);
       }
+
+      if (!allowSwipeRemove) {
+        return rowEl;
+      }
+
+      const li = el('li', 'swipe-item');
+      const removeLabel =
+        rowScope === 'shop'
+          ? `Aus „${activeShop.name}“ entfernen`
+          : `Aus „${activeClient.name}“ entfernen`;
+      const bgLeft = el('div', 'swipe-bg swipe-bg-left is-remove', removeLabel);
+      li.append(bgLeft, rowEl);
+
+      attachCatalogLeftSwipe(li, rowEl, {
+        onSwipeRemove: () => {
+          if (rowScope === 'shop') {
+            actions.onRemoveFromShopSelection(item, activeClient.id, activeShop.id);
+          } else {
+            actions.onRemoveFromClientSelection(item, activeClient.id);
+          }
+        },
+      });
 
       return li;
     }
@@ -2030,8 +2220,17 @@ export function createUI(actions) {
 
     if (primary.length > 0) {
       const ul = el('ul', 'item-list');
+      const allowPrimarySwipe =
+        !isPickMode && (effectiveScope === 'shop' || effectiveScope === 'client');
       for (const item of primary) {
-        ul.appendChild(isPickMode ? buildPickCatalogRow(item) : buildCatalogRow(item));
+        ul.appendChild(
+          isPickMode
+            ? buildPickCatalogRow(item)
+            : buildCatalogRow(item, {
+                allowSwipeRemove: allowPrimarySwipe,
+                rowScope: effectiveScope,
+              })
+        );
       }
       frag.appendChild(ul);
     }
@@ -2046,7 +2245,9 @@ export function createUI(actions) {
 
       const ulSec = el('ul', 'item-list');
       for (const item of secondary) {
-        ulSec.appendChild(buildCatalogRow(item));
+        ulSec.appendChild(
+          buildCatalogRow(item, { allowSwipeRemove: false, rowScope: 'all' })
+        );
       }
       frag.appendChild(ulSec);
     }
@@ -2142,7 +2343,7 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Geschäfte verwalten & anlegen ---
 
-  function openShopsSheet(state) {
+  function openShopsSheet(state, viewState = {}) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
     if (!activeClient) return;
@@ -2157,7 +2358,12 @@ export function createUI(actions) {
       for (const shop of activeClient.shops || []) {
         const isActive = shop.id === activeShop.id;
         const shopItems = getListForShop(activeClient.id, shop.id);
-        const openCount = shopItems.filter((i) => i.status === 'open').length;
+        const openCount = computeShopBadgeCount(
+          state,
+          activeClient.id,
+          shop.id,
+          viewState.photoCountsByKey
+        );
 
         const row = el('div', 'client-row shop-manage-row');
         row.dataset.shopId = shop.id;
@@ -2316,15 +2522,17 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Klienten-Umschalter & Verwaltung ---
 
-  function openClientsSheet(state) {
+  function openClientsSheet(state, viewState = {}) {
     openSheet('Klienten', (body, close) => {
       const listWrap = el('div', 'client-list');
 
       for (const client of state.clients) {
         const isActive = client.id === state.activeClientId;
-        const openCount = (state.shoppingLists[client.id] || []).filter(
-          (i) => i.status === 'open'
-        ).length;
+        const openCount = computeClientBadgeCount(
+          state,
+          client.id,
+          viewState.photoCountsByKey
+        );
 
         const row = el('div', 'client-row client-manage-row');
         row.dataset.clientId = client.id;
@@ -2801,6 +3009,7 @@ export function createUI(actions) {
     activeShop,
     learnedCategories,
     pickTarget = null,
+    catalogScope = 'all',
   }) {
     const isNew = mode === 'new';
     const isBaseOrOverride = !isNew && Boolean(item?.baseId);
@@ -2957,7 +3166,7 @@ export function createUI(actions) {
               syncCategoryBar();
               if (deleteBtn) {
                 deleteArmed = false;
-                deleteBtn.textContent = 'Aus Katalog löschen';
+                deleteBtn.textContent = 'Endgültig aus Gesamtkatalog löschen';
               }
             }
           };
@@ -3039,7 +3248,7 @@ export function createUI(actions) {
           catSelect.focus();
         });
 
-        // Sekundäre Bearbeiten-Aktionen (Override zurücksetzen + 2-Tap-Löschen)
+        // Kontextsensitive Bearbeiten- & Entfernen-Aktionen (v12)
         if (!isNew) {
           const secondaryActions = el('div', 'sheet-actions');
 
@@ -3057,12 +3266,43 @@ export function createUI(actions) {
             secondaryActions.appendChild(resetBtn);
           }
 
-          deleteBtn = el('button', 'btn btn-danger btn-block', 'Aus Katalog löschen');
+          if (catalogScope === 'shop' && activeShop && activeShop.id !== DEFAULT_SHOP_ID) {
+            const removeShopBtn = el(
+              'button',
+              'btn btn-warn-soft btn-block',
+              `Aus „${activeShop.name}“ entfernen`
+            );
+            removeShopBtn.type = 'button';
+            removeShopBtn.addEventListener('click', () => {
+              actions.onRemoveFromShopSelection(item, activeClient.id, activeShop.id);
+              close();
+            });
+            secondaryActions.appendChild(removeShopBtn);
+          } else if (catalogScope === 'client') {
+            const removeClientBtn = el(
+              'button',
+              'btn btn-warn-soft btn-block',
+              `Aus „${activeClient.name}“ entfernen`
+            );
+            removeClientBtn.type = 'button';
+            removeClientBtn.addEventListener('click', () => {
+              actions.onRemoveFromClientSelection(item, activeClient.id);
+              close();
+            });
+            secondaryActions.appendChild(removeClientBtn);
+          }
+
+          const dangerZone = el('div', 'sheet-danger-zone');
+          deleteBtn = el(
+            'button',
+            'btn btn-danger btn-block',
+            'Endgültig aus Gesamtkatalog löschen'
+          );
           deleteBtn.type = 'button';
           deleteBtn.addEventListener('click', () => {
             if (!deleteArmed) {
               deleteArmed = true;
-              deleteBtn.textContent = 'Wirklich löschen?';
+              deleteBtn.textContent = 'Wirklich für alle löschen?';
               return;
             }
             if (isBaseOrOverride && item.baseId) {
@@ -3072,7 +3312,19 @@ export function createUI(actions) {
             }
             close();
           });
-          secondaryActions.appendChild(deleteBtn);
+          dangerZone.appendChild(deleteBtn);
+
+          if (catalogScope === 'all') {
+            dangerZone.appendChild(
+              el(
+                'span',
+                'form-hint',
+                'Löscht diesen Artikel endgültig aus dem Gesamtkatalog für alle Klienten.'
+              )
+            );
+          }
+
+          secondaryActions.appendChild(dangerZone);
           form.appendChild(secondaryActions);
         }
 
@@ -3524,7 +3776,7 @@ export function createUI(actions) {
       const manageClientsBtn = el('button', 'btn btn-secondary', 'Klienten');
       manageClientsBtn.type = 'button';
       manageClientsBtn.addEventListener('click', () => {
-        openClientsSheet(state);
+        openClientsSheet(state, viewState);
       });
 
       const manageShopsBtn = el(
@@ -3534,7 +3786,7 @@ export function createUI(actions) {
       );
       manageShopsBtn.type = 'button';
       manageShopsBtn.addEventListener('click', () => {
-        openShopsSheet(state);
+        openShopsSheet(state, viewState);
       });
 
       const manageCategoriesBtn = el('button', 'btn btn-secondary', 'Kategorien');
@@ -3584,7 +3836,7 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v11)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v12)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -3592,8 +3844,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v11`
-          : `Speicher: ${persistLabel} · v11`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v12`
+          : `Speicher: ${persistLabel} · v12`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -3602,7 +3854,7 @@ export function createUI(actions) {
 
   function render(state, viewState) {
     renderChrome(state, viewState);
-    renderShopBar(state);
+    renderShopBar(state, viewState);
     renderSuggestions(state, viewState);
     if (viewState.activeTab === 'list') {
       renderShoppingList(state);
