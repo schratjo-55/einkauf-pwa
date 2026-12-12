@@ -400,7 +400,10 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
 ### Ergonomie & Layout
 - **Zeilenhöhe:** Mindestens **48 px** (`min-height: 52px` für Artikelzeilen), Touch-Targets mind. `44 × 44 px`.
 - **Safe Areas:** Berücksichtigung von `env(safe-area-inset-top)` und `env(safe-area-inset-bottom)`.
-- **Vertikale Struktur (100 dvh, kein Body-Überlauf):**
+- **Vertikale Struktur (strikter Viewport-Lock, kein äußeres Dokument-Scrollen):**
+  - `html, body` sind mit `width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; overscroll-behavior: none;` gesperrt.
+  - `.app-shell` ist über `position: fixed; inset: 0; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden;` fest an den sichtbaren Viewport genagelt (in Kombination mit `interactive-widget=resizes-content`).
+  - Alle festen Chrome-Elemente (`Header`, `Geschäfts-Leiste`, `Update-Banner`, `Daumenzone` inkl. `Input-Bar` & `Bottom-Tabs`) tragen `flex: 0 0 auto;`; ausschließlich `<main class="app-main">` scrollt (`flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;`).
   1. **Header (oben, fixiert):** Klienten-Umschalter (Farbpunkt + Name) links; rechts: Scan-Foto-Button (nur bei vorhandenen Fotos), Wake-Lock-Toggle, Menü/Einstellungen-Button.
   2. **Geschäfts-Leiste (direkt unter dem Header):** Schlanke, horizontal scrollbare Chip-Leiste für die Geschäfte des aktiven Klienten (Name + offene Anzahl) sowie rechts fixierter `+`-Chip zum Anlegen/Verwalten (Schnellvorschläge: *Billa, Spar, Hofer, Lidl, Bipa, DM, Apotheke* + Freitext).
   3. **Scrollbarer Inhaltsbereich:**
@@ -450,7 +453,7 @@ Dockt nahtlos am bestehenden Kamera-/Foto-Flow an (zusätzliche Option „Mit KI
   - `lang: "de-AT"`, `display: "standalone"`, `orientation: "portrait"`, `background_color: "#111315"`, `theme_color: "#111315"`.
   - PNG-Icons (`./icons/icon-192.png` `any`, `./icons/icon-512.png` `any`, `./icons/maskable-512.png` `maskable`) sowie `apple-touch-icon` in `index.html`.
 - **`sw.js`:**
-  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v4`).
+  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v5`).
   - `install`: Precached alle vorhandenen App-Shell-Dateien relativ (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, alle `./js/*.js`, `./icons/*.png`). Kein automatisches `skipWaiting()`, damit laufende Sitzungen nicht mitten im Einkauf unterbrochen werden.
   - `activate`: Löscht veraltete Caches und übernimmt Kontrolle (`clients.claim()`).
   - **Update-Handling:** Erkennt `registration.waiting` / `updatefound` und zeigt in der App ein unaufdringliches Banner („Neue Version verfügbar – Aktualisieren“), das per Tap `SKIP_WAITING` an den wartenden Service Worker sendet und nach `controllerchange` sauber neu lädt.

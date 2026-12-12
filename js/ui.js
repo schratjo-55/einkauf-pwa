@@ -748,6 +748,8 @@ export function createUI(actions) {
     rowEl.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (e.target.closest('.qty-stepper')) return;
+      // Bewusst KEIN setPointerCapture und KEIN preventDefault bei pointerdown,
+      // damit vertikales Touch-Scrollen sofort und nativ anläuft.
       pointerId = e.pointerId;
       startX = e.clientX;
       startY = e.clientY;
@@ -764,10 +766,19 @@ export function createUI(actions) {
 
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
 
       if (gestureState === 'pending') {
-        if (Math.abs(dx) < LOCK_PX && Math.abs(dy) < LOCK_PX) return;
-        if (Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) {
+        // Vertikales Wischen sofort erkennen und Swipe abbrechen, ohne preventDefault()
+        if (absDy >= 6 && absDy > absDx) {
+          gestureState = 'vertical';
+          pointerId = null;
+          resetVisual(false);
+          return;
+        }
+        if (absDx < LOCK_PX && absDy < LOCK_PX) return;
+        if (absDx > absDy * AXIS_RATIO) {
           gestureState = 'horizontal';
           try {
             rowEl.setPointerCapture(pointerId);
@@ -776,6 +787,8 @@ export function createUI(actions) {
           }
         } else {
           gestureState = 'vertical';
+          pointerId = null;
+          resetVisual(false);
           return;
         }
       }
@@ -816,12 +829,23 @@ export function createUI(actions) {
 
     function finishGesture(cancelled) {
       if (pointerId === null) return;
+      const capturedId = pointerId;
       const wasHorizontal = gestureState === 'horizontal';
       const finalDx = currentDx;
 
       pointerId = null;
       gestureState = 'idle';
       currentDx = 0;
+
+      if (wasHorizontal && typeof rowEl.releasePointerCapture === 'function') {
+        try {
+          if (!rowEl.hasPointerCapture || rowEl.hasPointerCapture(capturedId)) {
+            rowEl.releasePointerCapture(capturedId);
+          }
+        } catch {
+          // Ignorieren
+        }
+      }
 
       if (!wasHorizontal) return;
       suppressClickUntil = Date.now() + 320;
