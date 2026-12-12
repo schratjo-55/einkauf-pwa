@@ -333,6 +333,14 @@ const actions = {
     });
   },
 
+  onOpenAssignListsSheet(catalogItem) {
+    ui.openAssignListsSheet(store.getState(), catalogItem);
+  },
+
+  onToggleAssignShop(catalogItem, clientId, shopId) {
+    return store.toggleCatalogItemForClientShop(catalogItem, clientId, shopId);
+  },
+
   onSaveCatalogItem(payload) {
     const activeClientId = store.getState().activeClientId;
     if (payload.mode === 'new') {
@@ -413,13 +421,23 @@ const actions = {
   },
 
   onDeleteBaseItem(baseId) {
-    store.deleteBaseItem(baseId);
-    ui.showSnackbar('Aus Grundkatalog gelöscht', { durationMs: 2200 });
+    const res = store.deleteBaseItem(baseId);
+    if (!res) return;
+    ui.showSnackbar(`„${res.deletedItem.name}“ aus Katalog gelöscht`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.restoreCatalogSnapshot(res.snapshot),
+    });
   },
 
   onDeleteClientItem(clientItemId) {
-    store.deleteClientItem(clientItemId);
-    ui.showSnackbar('Klienten-Artikel gelöscht', { durationMs: 2200 });
+    const res = store.deleteClientItem(clientItemId);
+    if (!res) return;
+    ui.showSnackbar(`„${res.deletedItem.name}“ aus Katalog gelöscht`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.restoreCatalogSnapshot(res.snapshot),
+    });
   },
 
   async onOpenMenuSheet() {

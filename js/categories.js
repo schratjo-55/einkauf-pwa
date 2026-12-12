@@ -386,3 +386,5 @@ export function categorizeItem(name, learnedCategories = {}) {
 
   return bestCategory;
 }
+
+export const detectCategory = categorizeItem;

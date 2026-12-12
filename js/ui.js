@@ -8,6 +8,7 @@ import {
   CATEGORY_MAP,
   categorizeItem,
   compareDeAT,
+  detectCategory,
   normalizeItemName,
 } from './categories.js';
 import {
@@ -23,9 +24,11 @@ import {
   getListForShop,
   getOpenCountForShop,
   getPhotoCountForShop,
+  isCatalogItemOpenInShop,
   mergeCatalogForClient,
   normalizeUnit,
   parseDecimalQty,
+  resolveCatalogItemForClient,
   searchMergedCatalog,
   stepQty,
 } from './store.js';
@@ -85,6 +88,26 @@ const ICONS = {
           stroke: 'currentColor',
           'stroke-width': '1.9',
           'stroke-linejoin': 'round',
+        },
+      ],
+      'icon icon-sm'
+    ),
+  assign: () =>
+    createSvgIcon(
+      [
+        {
+          d: 'M4 6h12M4 11h11M4 16h7',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '2',
+          'stroke-linecap': 'round',
+        },
+        {
+          d: 'M17 13v6M14 16h6',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '2.1',
+          'stroke-linecap': 'round',
         },
       ],
       'icon icon-sm'
@@ -470,7 +493,7 @@ export function createUI(actions) {
     dom.sheetRoot.replaceChildren();
   }
 
-  function openSheet(title, buildBody) {
+  function openSheet(title, buildBody, options = {}) {
     dom.sheetRoot.replaceChildren();
     const sheet = el('div', 'sheet');
     sheet.setAttribute('role', 'dialog');
@@ -487,7 +510,7 @@ export function createUI(actions) {
     closeBtn.addEventListener('click', closeSheet);
 
     header.append(h2, closeBtn);
-    const body = el('div', 'sheet-body');
+    const body = el('div', options.stickyFooter ? 'sheet-body has-sticky-footer' : 'sheet-body');
     buildBody(body, closeSheet);
 
     sheet.append(handle, header, body);
@@ -1161,25 +1184,31 @@ export function createUI(actions) {
 
         mainBtn.addEventListener('click', () => actions.onToggleCatalogItem(item));
 
-        const editBtn = el('button', 'icon-btn');
+        const actionsWrap = el('div', 'catalog-row-actions');
+
+        const assignBtn = el('button', 'icon-btn catalog-action-btn');
+        assignBtn.type = 'button';
+        assignBtn.setAttribute('aria-label', `${item.name} Listen zuordnen`);
+        assignBtn.setAttribute('title', 'Listen zuordnen');
+        assignBtn.appendChild(ICONS.assign());
+        assignBtn.addEventListener('click', () => actions.onOpenAssignListsSheet(item));
+
+        const editBtn = el('button', 'icon-btn catalog-action-btn');
         editBtn.type = 'button';
         editBtn.setAttribute('aria-label', `${item.name} bearbeiten`);
+        editBtn.setAttribute('title', 'Bearbeiten');
         editBtn.appendChild(ICONS.edit());
         editBtn.addEventListener('click', () => actions.onOpenCatalogItemEditor(item));
 
+        actionsWrap.append(assignBtn, editBtn);
+
         if (isOpenOnList) {
-          const statusWrap = el('div', 'catalog-row-status');
-          const pill = el('span', 'catalog-check-pill');
-          pill.appendChild(ICONS.check());
-          if (onList.unit) {
-            pill.appendChild(el('span', '', formatQty(onList.qty, onList.unit)));
-          } else if (onList.qty !== 1) {
-            pill.appendChild(el('span', '', `×${formatNumberDeAT(onList.qty)}`));
-          }
-          statusWrap.appendChild(pill);
-          li.append(mainBtn, statusWrap, editBtn);
+          const checkCircle = el('span', 'catalog-check-circle');
+          checkCircle.setAttribute('aria-hidden', 'true');
+          checkCircle.appendChild(ICONS.check());
+          li.append(mainBtn, checkCircle, actionsWrap);
         } else {
-          li.append(mainBtn, editBtn);
+          li.append(mainBtn, actionsWrap);
         }
 
         ul.appendChild(li);
@@ -1703,6 +1732,113 @@ export function createUI(actions) {
     });
   }
 
+  // --- Bottom-Sheet: Multi-Zuweisung (Listen zuordnen) ---
+
+  function openAssignListsSheet(state, catalogItem) {
+    if (!state || !catalogItem) return;
+
+    openSheet(
+      'Listen zuordnen',
+      (body, close) => {
+        const banner = el('div', 'assign-item-banner');
+        const itemNameEl = el('span', 'assign-item-name', catalogItem.name);
+        const countEl = el('span', 'assign-item-count');
+        banner.append(itemNameEl, countEl);
+        body.appendChild(banner);
+
+        function updateTotalCount() {
+          let activeTotal = 0;
+          for (const client of state.clients || []) {
+            for (const shop of client.shops || []) {
+              if (isCatalogItemOpenInShop(state, catalogItem, client.id, shop.id)) {
+                activeTotal += 1;
+              }
+            }
+          }
+          countEl.textContent =
+            activeTotal === 0
+              ? 'Auf keiner Liste'
+              : activeTotal === 1
+                ? 'Auf 1 Liste'
+                : `Auf ${activeTotal} Listen`;
+          countEl.classList.toggle('has-active', activeTotal > 0);
+        }
+
+        const clientsWrap = el('div', 'assign-client-list');
+
+        for (const client of state.clients || []) {
+          const group = el('section', 'assign-client-group');
+          const header = el('div', 'assign-client-header');
+          const dot = el('span', 'client-dot');
+          dot.style.backgroundColor = client.color;
+          header.append(dot, el('span', 'assign-client-name', client.name));
+
+          if (client.id === state.activeClientId) {
+            header.appendChild(el('span', 'row-meta-tag tag-muted', 'Aktiv'));
+          }
+          group.appendChild(header);
+
+          const effective = resolveCatalogItemForClient(state, catalogItem, client.id);
+          if (effective && effective.source === 'override' && effective.note) {
+            group.appendChild(
+              el('span', 'assign-client-override-hint', `Notiz: ${effective.note}`)
+            );
+          }
+
+          const chipsWrap = el('div', 'assign-shop-chips');
+          for (const shop of client.shops || []) {
+            const chip = el('button', 'assign-shop-chip');
+            chip.type = 'button';
+
+            function renderChipState(isOpen) {
+              chip.classList.toggle('is-active', isOpen);
+              chip.setAttribute('aria-pressed', String(isOpen));
+              chip.replaceChildren();
+              if (isOpen) {
+                chip.appendChild(ICONS.check());
+              }
+              chip.appendChild(el('span', '', shop.name));
+            }
+
+            const initiallyOpen = isCatalogItemOpenInShop(
+              state,
+              catalogItem,
+              client.id,
+              shop.id
+            );
+            renderChipState(initiallyOpen);
+
+            chip.addEventListener('click', () => {
+              const res = actions.onToggleAssignShop(catalogItem, client.id, shop.id);
+              const nextOpen =
+                res !== null && res !== undefined
+                  ? Boolean(res.open)
+                  : isCatalogItemOpenInShop(state, catalogItem, client.id, shop.id);
+              renderChipState(nextOpen);
+              updateTotalCount();
+            });
+
+            chipsWrap.appendChild(chip);
+          }
+
+          group.appendChild(chipsWrap);
+          clientsWrap.appendChild(group);
+        }
+
+        body.appendChild(clientsWrap);
+        updateTotalCount();
+
+        const footer = el('div', 'sheet-sticky-footer');
+        const doneBtn = el('button', 'btn btn-primary btn-block', 'Fertig');
+        doneBtn.type = 'button';
+        doneBtn.addEventListener('click', close);
+        footer.appendChild(doneBtn);
+        body.appendChild(footer);
+      },
+      { stickyFooter: true }
+    );
+  }
+
   // --- Bottom-Sheet: Katalog-Artikel / Klienten-Override Editor ---
 
   function openCatalogItemSheet({ mode, item, initialName = '', activeClient, activeShop, learnedCategories }) {
@@ -1714,216 +1850,305 @@ export function createUI(actions) {
         ? 'Katalog-Artikel bearbeiten'
         : `Artikel von „${activeClient.name}“`;
 
-    openSheet(title, (body, close) => {
-      const form = el('form', 'sheet-body');
-      form.style.padding = '0';
+    openSheet(
+      title,
+      (body, close) => {
+        const form = el('form', 'sheet-sticky-form');
 
-      let scope = isNew ? 'base' : isBaseOrOverride ? 'override' : 'client';
-      let categoryTouched = !isNew;
+        let scope = isNew ? 'base' : isBaseOrOverride ? 'override' : 'client';
+        let manualCategorySelected = !isNew;
+        let deleteArmed = false;
 
-      const qtyUnitEditor = createQtyUnitEditor({
-        initialQty: isNew ? 1 : item.defaultQty || 1,
-        initialUnit: isNew ? '' : item.unit || '',
-        label: 'Standardmenge & Einheit',
-      });
+        const qtyUnitEditor = createQtyUnitEditor({
+          initialQty: isNew ? 1 : item.defaultQty || 1,
+          initialUnit: isNew ? '' : item.unit || '',
+          label: 'Standardmenge & Einheit',
+        });
 
-      if (isNew || isBaseOrOverride) {
-        const scopeField = el('div', 'form-field');
-        scopeField.appendChild(
-          el('span', 'form-label', isNew ? 'Speicherort' : 'Geltungsbereich')
-        );
-        const seg = el('div', 'segmented');
-        const opts = isNew
-          ? [
-              { id: 'base', label: 'Grundkatalog (alle)' },
-              { id: 'client', label: `Nur ${activeClient.name}` },
-            ]
-          : [
-              { id: 'override', label: `Nur ${activeClient.name} (Override)` },
-              { id: 'base', label: 'Grundkatalog (alle)' },
-            ];
-        const segBtns = [];
-        const syncScope = () => {
-          for (const o of segBtns) {
-            o.btn.className = 'segmented-btn';
-            if (o.id === scope) o.btn.classList.add('is-active', 'is-primary');
-          }
-          if (isBaseOrOverride) {
-            if (scope === 'base') {
-              nameInput.value = item.baseItem.name;
-              noteInput.value = item.baseItem.note || '';
-              catSelect.value = item.baseItem.category;
-              qtyUnitEditor.setValues(item.baseItem.defaultQty || 1, item.baseItem.unit || '');
-              baseHint.textContent = 'Änderungen gelten für alle Klienten ohne eigenen Override.';
-              deleteBaseBtn.hidden = false;
+        const nameField = el('div', 'form-field');
+        nameField.appendChild(el('label', 'form-label', 'Artikelname'));
+        const nameInput = el('input', 'form-input');
+        nameInput.type = 'text';
+        nameInput.required = true;
+        nameInput.setAttribute('enterkeyhint', 'done');
+        nameInput.placeholder = 'z. B. Vollmilch, Paradeiser…';
+        nameInput.value = isNew ? initialName : item.name;
+        nameField.appendChild(nameInput);
+
+        const noteField = el('div', 'form-field');
+        noteField.appendChild(el('label', 'form-label', 'Notiz'));
+        const noteInput = el('input', 'form-input');
+        noteInput.type = 'text';
+        noteInput.placeholder = 'z. B. laktosefrei, Bio, Marke…';
+        noteInput.value = isNew ? '' : item.note || '';
+        noteField.appendChild(noteInput);
+
+        const catField = el('div', 'form-field');
+        catField.appendChild(el('label', 'form-label', 'Kategorie'));
+        const catSelect = el('select', 'form-select');
+        const initialCat = isNew
+          ? detectCategory(initialName, learnedCategories)
+          : item.category;
+        for (const cat of CATEGORIES) {
+          const opt = el('option', '', cat.label);
+          opt.value = cat.id;
+          if (cat.id === initialCat) opt.selected = true;
+          catSelect.appendChild(opt);
+        }
+        catField.appendChild(catSelect);
+
+        // Kompakte Live-Kategorie-Anzeige (sofort sichtbar, Tap öffnet Optionen)
+        const liveCatBar = el('button', 'live-cat-bar');
+        liveCatBar.type = 'button';
+        const liveCatText = el('span', 'live-cat-text');
+        const liveCatPrefix = el('span', '', 'Kategorie: ');
+        const liveCatValue = el('span', 'live-cat-value', '');
+        liveCatText.append(liveCatPrefix, liveCatValue);
+        const liveCatBadge = el('span', 'live-cat-badge', '');
+        liveCatBar.append(liveCatText, liveCatBadge);
+
+        function syncCategoryBar() {
+          const label = CATEGORY_MAP[catSelect.value]?.label || 'Sonstiges';
+          liveCatValue.textContent = label;
+          if (isNew) {
+            liveCatBadge.hidden = false;
+            if (!manualCategorySelected) {
+              liveCatBadge.textContent = 'Auto';
+              liveCatBadge.className = 'live-cat-badge is-auto';
             } else {
-              nameInput.value = item.name;
-              noteInput.value = item.note || '';
-              catSelect.value = item.category;
-              qtyUnitEditor.setValues(item.defaultQty || 1, item.unit || '');
-              baseHint.textContent = item.baseItem.note
-                ? `Basis-Notiz: „${item.baseItem.note}“ — Änderungen hier überschreiben sie nur für ${activeClient.name}.`
-                : `Überschreibt den Basisartikel nur für ${activeClient.name}.`;
-              deleteBaseBtn.hidden = true;
+              liveCatBadge.textContent = 'Manuell';
+              liveCatBadge.className = 'live-cat-badge';
+            }
+          } else {
+            liveCatBadge.hidden = true;
+          }
+        }
+
+        catSelect.addEventListener('change', () => {
+          manualCategorySelected = true;
+          syncCategoryBar();
+        });
+
+        nameInput.addEventListener('input', () => {
+          if (isNew && !manualCategorySelected) {
+            catSelect.value = detectCategory(nameInput.value, learnedCategories);
+            syncCategoryBar();
+          }
+        });
+
+        nameInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (typeof form.requestSubmit === 'function') {
+              form.requestSubmit();
+            } else {
+              form.dispatchEvent(new Event('submit', { cancelable: true }));
             }
           }
-        };
-        for (const opt of opts) {
-          const b = el('button', 'segmented-btn', opt.label);
-          b.type = 'button';
-          b.addEventListener('click', () => {
-            scope = opt.id;
-            syncScope();
-          });
-          segBtns.push({ ...opt, btn: b });
-          seg.appendChild(b);
+        });
+
+        // Speicherort / Geltungsbereich
+        let scopeField = null;
+        let baseHint = null;
+        let triggerSyncScope = null;
+        let deleteBtn = null;
+
+        if (isNew || isBaseOrOverride) {
+          scopeField = el('div', 'form-field');
+          scopeField.appendChild(
+            el('span', 'form-label', isNew ? 'Speicherort' : 'Geltungsbereich')
+          );
+          const seg = el('div', 'segmented');
+          const opts = isNew
+            ? [
+                { id: 'base', label: 'Grundkatalog (alle)' },
+                { id: 'client', label: `Nur ${activeClient.name}` },
+              ]
+            : [
+                { id: 'override', label: `Nur ${activeClient.name} (Override)` },
+                { id: 'base', label: 'Grundkatalog (alle)' },
+              ];
+          const segBtns = [];
+          const syncScope = () => {
+            for (const o of segBtns) {
+              o.btn.className = 'segmented-btn';
+              if (o.id === scope) o.btn.classList.add('is-active', 'is-primary');
+            }
+            if (isBaseOrOverride) {
+              if (scope === 'base') {
+                nameInput.value = item.baseItem.name;
+                noteInput.value = item.baseItem.note || '';
+                catSelect.value = item.baseItem.category;
+                qtyUnitEditor.setValues(
+                  item.baseItem.defaultQty || 1,
+                  item.baseItem.unit || ''
+                );
+                baseHint.textContent =
+                  'Änderungen gelten für alle Klienten ohne eigenen Override.';
+              } else {
+                nameInput.value = item.name;
+                noteInput.value = item.note || '';
+                catSelect.value = item.category;
+                qtyUnitEditor.setValues(item.defaultQty || 1, item.unit || '');
+                baseHint.textContent = item.baseItem.note
+                  ? `Basis-Notiz: „${item.baseItem.note}“ — Änderungen hier überschreiben sie nur für ${activeClient.name}.`
+                  : `Überschreibt den Basisartikel nur für ${activeClient.name}.`;
+              }
+              syncCategoryBar();
+              if (deleteBtn) {
+                deleteArmed = false;
+                deleteBtn.textContent = 'Aus Katalog löschen';
+              }
+            }
+          };
+          for (const opt of opts) {
+            const b = el('button', 'segmented-btn', opt.label);
+            b.type = 'button';
+            b.addEventListener('click', () => {
+              scope = opt.id;
+              syncScope();
+            });
+            segBtns.push({ ...opt, btn: b });
+            seg.appendChild(b);
+          }
+          scopeField.appendChild(seg);
+          baseHint = el('span', 'form-hint', '');
+          if (isBaseOrOverride) scopeField.appendChild(baseHint);
+          triggerSyncScope = syncScope;
         }
-        scopeField.appendChild(seg);
-        form.appendChild(scopeField);
 
-        var baseHint = el('span', 'form-hint', '');
-        if (isBaseOrOverride) scopeField.appendChild(baseHint);
-        var triggerSyncScope = syncScope;
-      }
-
-      const nameField = el('div', 'form-field');
-      nameField.appendChild(el('label', 'form-label', 'Artikelname'));
-      const nameInput = el('input', 'form-input');
-      nameInput.type = 'text';
-      nameInput.required = true;
-      nameInput.placeholder = 'z. B. Vollmilch, Paradeiser…';
-      nameInput.value = isNew ? initialName : item.name;
-      nameField.appendChild(nameInput);
-
-      const noteField = el('div', 'form-field');
-      noteField.appendChild(el('label', 'form-label', 'Notiz'));
-      const noteInput = el('input', 'form-input');
-      noteInput.type = 'text';
-      noteInput.placeholder = 'z. B. laktosefrei, Bio, Marke…';
-      noteInput.value = isNew ? '' : item.note || '';
-      noteField.appendChild(noteInput);
-
-      const catField = el('div', 'form-field');
-      catField.appendChild(el('label', 'form-label', 'Kategorie'));
-      const catSelect = el('select', 'form-select');
-      const initialCat = isNew
-        ? categorizeItem(initialName, learnedCategories)
-        : item.category;
-      for (const cat of CATEGORIES) {
-        const opt = el('option', '', cat.label);
-        opt.value = cat.id;
-        if (cat.id === initialCat) opt.selected = true;
-        catSelect.appendChild(opt);
-      }
-      catSelect.addEventListener('change', () => {
-        categoryTouched = true;
-      });
-      nameInput.addEventListener('input', () => {
-        if (!categoryTouched) {
-          catSelect.value = categorizeItem(nameInput.value, learnedCategories);
+        // Im Bearbeiten-Modus steht der Geltungsbereich oben; im Neu-Modus im Akkordeon
+        if (isBaseOrOverride && scopeField) {
+          form.appendChild(scopeField);
         }
-      });
-      catField.appendChild(catSelect);
 
-      form.append(nameField, noteField, qtyUnitEditor.element, catField);
+        form.append(nameField, liveCatBar);
 
-      let alsoAddToListCheck = null;
-      if (isNew) {
-        const addLabel = el('label', 'checkbox-row');
-        alsoAddToListCheck = document.createElement('input');
-        alsoAddToListCheck.type = 'checkbox';
-        alsoAddToListCheck.checked = true;
-        const targetLabel =
-          activeShop && activeShop.id !== DEFAULT_SHOP_ID
-            ? `Direkt auf Liste „${activeShop.name}“ (${activeClient.name}) legen`
-            : `Direkt auf Einkaufsliste von „${activeClient.name}“ legen`;
-        addLabel.append(alsoAddToListCheck, el('span', '', targetLabel));
-        form.appendChild(addLabel);
-      }
+        let alsoAddToListCheck = null;
+        if (isNew) {
+          const addLabel = el('label', 'checkbox-row');
+          alsoAddToListCheck = document.createElement('input');
+          alsoAddToListCheck.type = 'checkbox';
+          alsoAddToListCheck.checked = true;
+          const targetLabel =
+            activeShop && activeShop.id !== DEFAULT_SHOP_ID
+              ? `Direkt auf Liste „${activeShop.name}“ (${activeClient.name}) legen`
+              : `Direkt auf Einkaufsliste von „${activeClient.name}“ legen`;
+          addLabel.append(alsoAddToListCheck, el('span', '', targetLabel));
+          form.appendChild(addLabel);
+        }
 
-      const actionsWrap = el('div', 'sheet-actions');
-      const saveBtn = el('button', 'btn btn-primary btn-block', 'Speichern');
-      saveBtn.type = 'submit';
-      actionsWrap.appendChild(saveBtn);
+        // Akkordeon für Optionen (Notiz, Einheit, Kategorie, ggf. Speicherort)
+        const optionsDetails = el('details', 'options-accordion');
+        const hasCustomDetails =
+          !isNew &&
+          (Boolean(item.note && item.note.trim()) ||
+            Boolean(item.unit) ||
+            (item.defaultQty !== undefined && item.defaultQty !== 1));
+        optionsDetails.open = hasCustomDetails;
 
-      if (isBaseOrOverride && item.source === 'override') {
-        const resetBtn = el(
-          'button',
-          'btn btn-secondary btn-block',
-          `Klienten-Override für „${activeClient.name}“ zurücksetzen`
+        const optionsSummary = el('summary', 'options-accordion-summary');
+        optionsSummary.append(
+          el('span', '', 'Optionen: Notiz, Einheit, Kategorie'),
+          ICONS.chevron()
         );
-        resetBtn.type = 'button';
-        resetBtn.addEventListener('click', () => {
-          actions.onResetClientOverride(item.baseId);
-          close();
-        });
-        actionsWrap.appendChild(resetBtn);
-      }
+        const optionsBody = el('div', 'options-accordion-body');
+        optionsBody.append(noteField, qtyUnitEditor.element, catField);
+        if (isNew && scopeField) {
+          optionsBody.appendChild(scopeField);
+        }
+        optionsDetails.append(optionsSummary, optionsBody);
+        form.appendChild(optionsDetails);
 
-      const deleteBaseBtn = el(
-        'button',
-        'btn btn-danger btn-block',
-        'Aus Grundkatalog löschen'
-      );
-      deleteBaseBtn.type = 'button';
-      deleteBaseBtn.hidden = true;
-      if (isBaseOrOverride) {
-        let armed = false;
-        deleteBaseBtn.addEventListener('click', () => {
-          if (!armed) {
-            armed = true;
-            deleteBaseBtn.textContent = 'Wirklich für alle Klienten löschen?';
-            return;
+        liveCatBar.addEventListener('click', () => {
+          optionsDetails.open = true;
+          catSelect.focus();
+        });
+
+        // Sekundäre Bearbeiten-Aktionen (Override zurücksetzen + 2-Tap-Löschen)
+        if (!isNew) {
+          const secondaryActions = el('div', 'sheet-actions');
+
+          if (isBaseOrOverride && item.source === 'override') {
+            const resetBtn = el(
+              'button',
+              'btn btn-secondary btn-block',
+              `Klienten-Override für „${activeClient.name}“ zurücksetzen`
+            );
+            resetBtn.type = 'button';
+            resetBtn.addEventListener('click', () => {
+              actions.onResetClientOverride(item.baseId);
+              close();
+            });
+            secondaryActions.appendChild(resetBtn);
           }
-          actions.onDeleteBaseItem(item.baseId);
+
+          deleteBtn = el('button', 'btn btn-danger btn-block', 'Aus Katalog löschen');
+          deleteBtn.type = 'button';
+          deleteBtn.addEventListener('click', () => {
+            if (!deleteArmed) {
+              deleteArmed = true;
+              deleteBtn.textContent = 'Wirklich löschen?';
+              return;
+            }
+            if (isBaseOrOverride && item.baseId) {
+              actions.onDeleteBaseItem(item.baseId);
+            } else if (item.clientItemId) {
+              actions.onDeleteClientItem(item.clientItemId);
+            }
+            close();
+          });
+          secondaryActions.appendChild(deleteBtn);
+          form.appendChild(secondaryActions);
+        }
+
+        // Sticky Footer mit Speichern-Button
+        const footer = el('div', 'sheet-sticky-footer');
+        const saveBtn = el('button', 'btn btn-primary btn-block', 'Speichern');
+        saveBtn.type = 'submit';
+        footer.appendChild(saveBtn);
+        form.appendChild(footer);
+
+        syncCategoryBar();
+        if (typeof triggerSyncScope === 'function') {
+          triggerSyncScope();
+        }
+
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const name = nameInput.value.trim();
+          if (!name) return;
+          actions.onSaveCatalogItem({
+            mode,
+            scope,
+            item,
+            name,
+            note: noteInput.value.trim(),
+            category: catSelect.value,
+            defaultQty: qtyUnitEditor.getQty(),
+            unit: qtyUnitEditor.getUnit(),
+            learn: manualCategorySelected,
+            alsoAddToList: Boolean(alsoAddToListCheck?.checked),
+          });
           close();
         });
-        actionsWrap.appendChild(deleteBaseBtn);
-      }
 
-      if (!isNew && item.source === 'client') {
-        let armed = false;
-        const delClientBtn = el('button', 'btn btn-danger btn-block', 'Artikel löschen');
-        delClientBtn.type = 'button';
-        delClientBtn.addEventListener('click', () => {
-          if (!armed) {
-            armed = true;
-            delClientBtn.textContent = 'Wirklich löschen?';
-            return;
-          }
-          actions.onDeleteClientItem(item.clientItemId);
-          close();
-        });
-        actionsWrap.appendChild(delClientBtn);
-      }
+        body.appendChild(form);
 
-      form.appendChild(actionsWrap);
-
-      if (typeof triggerSyncScope === 'function') {
-        triggerSyncScope();
-      }
-
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const name = nameInput.value.trim();
-        if (!name) return;
-        actions.onSaveCatalogItem({
-          mode,
-          scope,
-          item,
-          name,
-          note: noteInput.value.trim(),
-          category: catSelect.value,
-          defaultQty: qtyUnitEditor.getQty(),
-          unit: qtyUnitEditor.getUnit(),
-          learn: categoryTouched,
-          alsoAddToList: Boolean(alsoAddToListCheck?.checked),
-        });
-        close();
-      });
-
-      body.appendChild(form);
-    });
+        if (isNew) {
+          requestAnimationFrame(() => {
+            nameInput.focus();
+            const len = nameInput.value.length;
+            try {
+              nameInput.setSelectionRange(len, len);
+            } catch {
+              // Ignorieren, falls Browser Selektion nicht unterstützt
+            }
+          });
+        }
+      },
+      { stickyFooter: true }
+    );
   }
 
   // --- Bottom-Sheet: Bulk-Text-Import ---
@@ -2274,6 +2499,7 @@ export function createUI(actions) {
     openQtyUnitSheet,
     openItemDetailSheet,
     openCatalogItemSheet,
+    openAssignListsSheet,
     openBulkImportSheet,
     openBackupImportConfirmSheet,
     openMenuSheet,
