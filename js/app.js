@@ -99,11 +99,22 @@ function handleAddResultFeedback(result) {
 const actions = {
   onSwitchTab(tab) {
     if (viewState.activeTab === tab) return;
+    if (tab !== 'home') {
+      ui?.closeHomeFilter?.();
+    }
     cancelCatalogSearchDebounce();
     resetSelectionPickMode();
     viewState.activeTab = tab;
     viewState.suggestionsOpen = false;
     renderApp();
+  },
+
+  onToggleHomeClientVisibility(clientId) {
+    store.toggleHomeClientVisibility(clientId);
+  },
+
+  onApplyHomeFilterPreset(preset) {
+    store.applyHomeClientFilterPreset(preset, viewState.photoCountsByKey);
   },
 
   onOpenShopFromHome(clientId, shopId) {
@@ -1018,6 +1029,8 @@ async function bootstrap() {
     closePhotoViewer: () => photoViewer?.close?.(),
     isSheetOpen: () => Boolean(ui?.isSheetOpen?.()),
     closeSheet: () => ui?.closeSheet?.(),
+    isDropdownOpen: () => Boolean(ui?.isHomeFilterOpen?.()),
+    closeDropdown: () => ui?.closeHomeFilter?.(),
     isPickModeOpen: () => Boolean(viewState.selectionPickMode),
     closePickMode: () => actions.onExitSelectionPickMode(),
   });

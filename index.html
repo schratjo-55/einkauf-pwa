@@ -31,6 +31,30 @@
         </svg>
       </button>
 
+      <div id="home-client-filter-wrap" class="home-filter-wrap" hidden>
+        <button
+          type="button"
+          id="home-client-filter-btn"
+          class="client-switcher home-filter-btn"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-controls="home-client-filter-menu"
+          aria-label="Klienten filtern"
+        >
+          <span id="home-client-filter-label" class="client-switcher-name">Alle Klienten</span>
+          <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div
+          id="home-client-filter-menu"
+          class="home-filter-menu"
+          role="menu"
+          aria-label="Klienten anzeigen"
+          hidden
+        ></div>
+      </div>
+
       <div class="header-actions">
         <button
           type="button"

@@ -24,6 +24,7 @@ import {
   formatNumberDeAT,
   formatQty,
   getActiveShop,
+  getAlphabeticalClients,
   getCatalogItemId,
   getCatalogScopeCounts,
   getCompleteShoppingButtonState,
@@ -510,6 +511,8 @@ export function createOverlayHistoryController({
   closePhotoViewer = () => {},
   isSheetOpen = () => false,
   closeSheet = () => {},
+  isDropdownOpen = () => false,
+  closeDropdown = () => {},
   isPickModeOpen = () => false,
   closePickMode = () => {},
 } = {}) {
@@ -526,7 +529,9 @@ export function createOverlayHistoryController({
   let pendingProgrammaticBacks = 0;
 
   function hasAnyOverlay() {
-    return Boolean(isPhotoViewerOpen() || isSheetOpen() || isPickModeOpen());
+    return Boolean(
+      isPhotoViewerOpen() || isSheetOpen() || isDropdownOpen() || isPickModeOpen()
+    );
   }
 
   function pushMarker() {
@@ -573,6 +578,8 @@ export function createOverlayHistoryController({
         closePhotoViewer();
       } else if (isSheetOpen()) {
         closeSheet();
+      } else if (isDropdownOpen()) {
+        closeDropdown();
       } else if (isPickModeOpen()) {
         closePickMode();
       }
@@ -608,6 +615,10 @@ export function createUI(actions) {
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
+    homeClientFilterWrap: document.getElementById('home-client-filter-wrap'),
+    homeClientFilterBtn: document.getElementById('home-client-filter-btn'),
+    homeClientFilterLabel: document.getElementById('home-client-filter-label'),
+    homeClientFilterMenu: document.getElementById('home-client-filter-menu'),
     wakeLockBtn: document.getElementById('wake-lock-btn'),
     menuBtn: document.getElementById('menu-btn'),
     shopBar: document.getElementById('shop-bar'),
@@ -634,6 +645,103 @@ export function createUI(actions) {
   let shopBarScrollLeft = 0;
   let completeArmedKey = null;
   let completeArmTimer = null;
+  let homeFilterOpen = false;
+  let lastRenderedState = null;
+  let lastRenderedViewState = null;
+
+  function closeHomeFilter() {
+    if (!homeFilterOpen) return;
+    homeFilterOpen = false;
+    if (dom.homeClientFilterMenu) {
+      dom.homeClientFilterMenu.hidden = true;
+      dom.homeClientFilterMenu.replaceChildren();
+    }
+    dom.homeClientFilterBtn?.setAttribute('aria-expanded', 'false');
+    actions.onOverlayStateChange?.();
+  }
+
+  function renderHomeFilterMenu(state, viewState = {}) {
+    if (!dom.homeClientFilterMenu || !state) return;
+    const allCards = buildHomeOverviewData(state, viewState.photoCountsByKey, {
+      includeHidden: true,
+    });
+    const hiddenCount = allCards.filter((c) => c.isHidden).length;
+    const openOnlyActive =
+      allCards.length > 0 &&
+      allCards.every((c) => (c.totalOpenCount > 0 ? !c.isHidden : c.isHidden)) &&
+      hiddenCount > 0;
+
+    const frag = document.createDocumentFragment();
+
+    const quickRow = el('div', 'home-filter-quick-row');
+    const allBtn = el(
+      'button',
+      hiddenCount === 0 ? 'home-filter-quick-btn is-active' : 'home-filter-quick-btn',
+      'Alle'
+    );
+    allBtn.type = 'button';
+    allBtn.addEventListener('click', () => {
+      actions.onApplyHomeFilterPreset('all');
+    });
+
+    const openOnlyBtn = el(
+      'button',
+      openOnlyActive ? 'home-filter-quick-btn is-active' : 'home-filter-quick-btn',
+      'Nur offene'
+    );
+    openOnlyBtn.type = 'button';
+    openOnlyBtn.addEventListener('click', () => {
+      actions.onApplyHomeFilterPreset('open_only');
+    });
+
+    quickRow.append(allBtn, openOnlyBtn);
+    frag.appendChild(quickRow);
+
+    const listWrap = el('div', 'home-filter-list');
+    for (const card of allCards) {
+      const isVisible = !card.isHidden;
+      const optBtn = el(
+        'button',
+        isVisible ? 'home-filter-option is-checked' : 'home-filter-option'
+      );
+      optBtn.type = 'button';
+      optBtn.setAttribute('role', 'menuitemcheckbox');
+      optBtn.setAttribute('aria-checked', String(isVisible));
+
+      const left = el('span', 'home-filter-option-left');
+      const box = el('span', isVisible ? 'home-filter-check is-checked' : 'home-filter-check');
+      if (isVisible) box.appendChild(ICONS.check());
+
+      const dot = el('span', 'client-dot client-dot-sm');
+      dot.style.backgroundColor = card.client.color;
+
+      left.append(box, dot, el('span', 'home-filter-name', card.client.name));
+
+      const countEl = el(
+        'span',
+        card.totalOpenCount > 0 ? 'home-filter-count has-open' : 'home-filter-count',
+        String(card.totalOpenCount)
+      );
+
+      optBtn.append(left, countEl);
+      optBtn.addEventListener('click', () => {
+        actions.onToggleHomeClientVisibility(card.client.id);
+      });
+      listWrap.appendChild(optBtn);
+    }
+
+    frag.appendChild(listWrap);
+    dom.homeClientFilterMenu.replaceChildren(frag);
+  }
+
+  function openHomeFilter() {
+    if (homeFilterOpen || !dom.homeClientFilterMenu || !lastRenderedState) return;
+    homeFilterOpen = true;
+    renderHomeFilterMenu(lastRenderedState, lastRenderedViewState || {});
+    dom.homeClientFilterMenu.hidden = false;
+    dom.homeClientFilterBtn?.setAttribute('aria-expanded', 'true');
+    actions.onOverlayStateChange?.();
+  }
 
   function clearCompleteArm() {
     if (completeArmTimer) {
@@ -646,6 +754,14 @@ export function createUI(actions) {
   // --- Persistente Event-Listener ---
 
   dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientsSheet());
+  dom.homeClientFilterBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (homeFilterOpen) {
+      closeHomeFilter();
+    } else {
+      openHomeFilter();
+    }
+  });
   dom.wakeLockBtn?.addEventListener('click', () => actions.onToggleWakeLock?.());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
@@ -680,10 +796,22 @@ export function createUI(actions) {
     }
   });
 
+  document.addEventListener('click', (e) => {
+    if (
+      homeFilterOpen &&
+      dom.homeClientFilterWrap &&
+      !dom.homeClientFilterWrap.contains(e.target)
+    ) {
+      closeHomeFilter();
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!dom.sheetRoot.hidden) {
         closeSheet();
+      } else if (homeFilterOpen) {
+        closeHomeFilter();
       } else if (!dom.suggestionsPopover.hidden) {
         actions.onCloseSuggestions();
       }
@@ -1410,10 +1538,37 @@ export function createUI(actions) {
     const isCatalog = viewState.activeTab === 'catalog';
 
     dom.appShell?.classList.toggle('is-home-tab', isHome);
+    dom.clientSwitcherBtn.hidden = isHome;
+    if (dom.homeClientFilterWrap) {
+      dom.homeClientFilterWrap.hidden = !isHome;
+    }
+    if (!isHome && homeFilterOpen) {
+      closeHomeFilter();
+    }
+    if (isHome && dom.homeClientFilterBtn && dom.homeClientFilterLabel) {
+      const clients = getAlphabeticalClients(state.clients || []);
+      const totalCount = clients.length;
+      const validIds = new Set(clients.map((c) => c.id));
+      const hiddenCount = (state.settings?.homeHiddenClientIds || []).filter((id) =>
+        validIds.has(id)
+      ).length;
+      const visibleCount = Math.max(0, totalCount - hiddenCount);
+      const isFiltered = hiddenCount > 0;
+
+      dom.homeClientFilterBtn.classList.toggle('is-filtered', isFiltered);
+      dom.homeClientFilterLabel.textContent = isFiltered
+        ? `Klienten (${visibleCount}/${totalCount})`
+        : 'Alle Klienten';
+
+      if (homeFilterOpen) {
+        renderHomeFilterMenu(state, viewState);
+      }
+    }
+
     dom.shopBar.hidden = isHome;
     dom.quickInputForm.hidden = isHome;
     if (dom.bulkImportBtn) {
-      dom.bulkImportBtn.hidden = !isList;
+      dom.bulkImportBtn.hidden = isHome;
     }
 
     const tabs = [
@@ -1792,14 +1947,38 @@ export function createUI(actions) {
     return li;
   }
 
-  // --- Rendering: Startbildschirm („Übersicht“, Tab home, v19) ---
+  // --- Rendering: Startbildschirm („Übersicht“, Tab home, v19/v20) ---
 
   function renderHomeView(state, viewState) {
     const cards = buildHomeOverviewData(state, viewState.photoCountsByKey);
-    const isSingleClient = cards.length === 1;
+    const totalClientsCount = Array.isArray(state.clients) ? state.clients.length : 0;
+    const isSingleClient = totalClientsCount === 1;
 
     const view = el('div', 'home-view');
     view.id = 'view-home';
+
+    if (cards.length === 0 && totalClientsCount > 0) {
+      const empty = el('section', 'empty-state home-filter-empty');
+      empty.append(
+        el('h2', 'empty-state-title', 'Alle Klienten ausgeblendet'),
+        el(
+          'p',
+          'empty-state-desc',
+          'Wähle oben im Filter einzelne Klienten aus oder blende wieder alle ein.'
+        )
+      );
+      const actWrap = el('div', 'empty-state-actions');
+      const showAllBtn = el('button', 'btn btn-primary', 'Alle wieder anzeigen');
+      showAllBtn.type = 'button';
+      showAllBtn.addEventListener('click', () => {
+        actions.onApplyHomeFilterPreset('all');
+      });
+      actWrap.appendChild(showAllBtn);
+      empty.appendChild(actWrap);
+      view.appendChild(empty);
+      dom.mainContent.replaceChildren(view);
+      return;
+    }
 
     for (const card of cards) {
       const section = el(
@@ -1852,7 +2031,7 @@ export function createUI(actions) {
         if (entry.hasOpen) {
           meta.appendChild(el('span', 'home-tile-count', String(entry.badgeCount)));
         } else {
-          meta.appendChild(el('span', 'home-tile-empty-label', 'Leer'));
+          meta.appendChild(el('span', 'home-tile-empty-count', '0'));
         }
 
         tile.appendChild(meta);
@@ -4586,7 +4765,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v19)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v20)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4594,8 +4773,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v19`
-          : `Speicher: ${persistLabel} · v19`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v20`
+          : `Speicher: ${persistLabel} · v20`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -4603,6 +4782,8 @@ export function createUI(actions) {
   // --- Haupt-Render ---
 
   function render(state, viewState) {
+    lastRenderedState = state;
+    lastRenderedViewState = viewState;
     renderChrome(state, viewState);
     if (viewState.activeTab === 'home') {
       dom.suggestionsPopover.hidden = true;
@@ -4644,6 +4825,8 @@ export function createUI(actions) {
     hideUpdateBanner,
     closeSheet,
     isSheetOpen: () => !dom.sheetRoot.hidden,
+    closeHomeFilter,
+    isHomeFilterOpen: () => homeFilterOpen,
     openClientsSheet,
     openShopsSheet,
     openCategoriesSheet,

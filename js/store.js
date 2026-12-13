@@ -268,6 +268,7 @@ export function createDefaultState({ seedBaseCatalog = false } = {}) {
       doneSectionOpen: true,
       categoryOrder: [...DEFAULT_CATEGORY_ORDER],
       selectionBackfillV10Done: true,
+      homeHiddenClientIds: [],
     },
   };
 }
@@ -524,6 +525,26 @@ export function migrateState(loaded) {
   const alreadyBackfilled = loaded.settings?.selectionBackfillV10Done === true;
   if (!alreadyBackfilled) migrated = true;
 
+  const rawHiddenClients = loaded.settings?.homeHiddenClientIds;
+  const homeHiddenClientIds = [];
+  const seenHiddenClients = new Set();
+  let hiddenClientsChanged = !Array.isArray(rawHiddenClients);
+  if (Array.isArray(rawHiddenClients)) {
+    for (const rawId of rawHiddenClients) {
+      if (
+        typeof rawId !== 'string' ||
+        !validClientIds.has(rawId) ||
+        seenHiddenClients.has(rawId)
+      ) {
+        hiddenClientsChanged = true;
+        continue;
+      }
+      seenHiddenClients.add(rawId);
+      homeHiddenClientIds.push(rawId);
+    }
+  }
+  if (hiddenClientsChanged) migrated = true;
+
   const normalized = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     activeClientId,
@@ -537,6 +558,7 @@ export function migrateState(loaded) {
       doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
       categoryOrder,
       selectionBackfillV10Done: true,
+      homeHiddenClientIds,
     },
   };
 
@@ -1116,15 +1138,43 @@ export function getOrderedShopsForBar(
 }
 
 /**
- * Reine View-Model-Aufbereitung für den Startbildschirm („Übersicht“, v19):
- * - Bewahrt die Klienten-Reihenfolge aus appState.clients ohne Mutation.
+ * Sortiert Klienten alphabetisch nach deutschem Standard (ohne Mutation des Original-Arrays).
+ */
+export function getAlphabeticalClients(clients) {
+  if (!Array.isArray(clients)) return [];
+  return [...clients].sort((a, b) =>
+    String(a?.name ?? '').localeCompare(String(b?.name ?? ''), 'de', {
+      sensitivity: 'base',
+      numeric: true,
+    })
+  );
+}
+
+/**
+ * Reine View-Model-Aufbereitung für den Startbildschirm („Übersicht“, v19/v20):
+ * - Sortiert Klienten strikt alphabetisch über getAlphabeticalClients() ohne Mutation.
+ * - Berücksichtigt state.settings.homeHiddenClientIds (bei includeHidden: true werden alle Klienten geliefert).
  * - Sortiert Geschäfte je Klient nach v18-Logik (absteigend nach offenen Artikeln + Foto-Zetteln,
  *   stabiler manueller Tie-Breaker bei Gleichstand und 0, Allgemein regulär dabei).
  */
-export function buildHomeOverviewData(appState, photoCountsByKey) {
+export function buildHomeOverviewData(
+  appState,
+  photoCountsByKey,
+  { includeHidden = false } = {}
+) {
   if (!appState || !Array.isArray(appState.clients)) return [];
 
-  return appState.clients.map((client) => {
+  const hiddenSet = new Set(
+    Array.isArray(appState.settings?.homeHiddenClientIds)
+      ? appState.settings.homeHiddenClientIds
+      : []
+  );
+  const sortedClients = getAlphabeticalClients(appState.clients);
+  const targetClients = includeHidden
+    ? sortedClients
+    : sortedClients.filter((client) => !hiddenSet.has(client.id));
+
+  return targetClients.map((client) => {
     const rawShops = Array.isArray(client.shops) ? client.shops : [];
     const list = Array.isArray(appState.shoppingLists?.[client.id])
       ? appState.shoppingLists[client.id]
@@ -1152,6 +1202,7 @@ export function buildHomeOverviewData(appState, photoCountsByKey) {
 
     return {
       client,
+      isHidden: hiddenSet.has(client.id),
       totalOpenCount: computeClientBadgeCount(appState, client.id, photoCountsByKey),
       shops: orderedShops.map((shop) => {
         const openCount = openByShop[shop.id] || 0;
@@ -1169,6 +1220,72 @@ export function buildHomeOverviewData(appState, photoCountsByKey) {
       }),
     };
   });
+}
+
+export function applySetHomeHiddenClientIds(appState, hiddenIds) {
+  if (!appState || !Array.isArray(appState.clients)) return [];
+  const validIds = new Set(appState.clients.map((c) => c.id));
+  const seen = new Set();
+  const clean = [];
+  for (const rawId of Array.isArray(hiddenIds) ? hiddenIds : []) {
+    if (typeof rawId === 'string' && validIds.has(rawId) && !seen.has(rawId)) {
+      seen.add(rawId);
+      clean.push(rawId);
+    }
+  }
+  if (!appState.settings || typeof appState.settings !== 'object') {
+    appState.settings = {};
+  }
+  appState.settings.homeHiddenClientIds = clean;
+  return clean;
+}
+
+export function applyToggleHomeClientVisibility(appState, clientId) {
+  if (!appState || !clientId) return [];
+  const current = Array.isArray(appState.settings?.homeHiddenClientIds)
+    ? appState.settings.homeHiddenClientIds
+    : [];
+  const next = current.includes(clientId)
+    ? current.filter((id) => id !== clientId)
+    : [...current, clientId];
+  return applySetHomeHiddenClientIds(appState, next);
+}
+
+export function applyHomeFilterPreset(appState, preset, photoCountsByKey) {
+  if (!appState || !Array.isArray(appState.clients)) return [];
+  if (preset === 'all') {
+    return applySetHomeHiddenClientIds(appState, []);
+  }
+  if (preset === 'open_only') {
+    const hidden = appState.clients
+      .filter((c) => computeClientBadgeCount(appState, c.id, photoCountsByKey) === 0)
+      .map((c) => c.id);
+    return applySetHomeHiddenClientIds(appState, hidden);
+  }
+  return Array.isArray(appState.settings?.homeHiddenClientIds)
+    ? [...appState.settings.homeHiddenClientIds]
+    : [];
+}
+
+export function setHomeHiddenClientIds(hiddenIds) {
+  if (!state) return [];
+  const next = applySetHomeHiddenClientIds(state, hiddenIds);
+  commit();
+  return next;
+}
+
+export function toggleHomeClientVisibility(clientId) {
+  if (!state) return [];
+  const next = applyToggleHomeClientVisibility(state, clientId);
+  commit();
+  return next;
+}
+
+export function applyHomeClientFilterPreset(preset, photoCountsByKey) {
+  if (!state) return [];
+  const next = applyHomeFilterPreset(state, preset, photoCountsByKey);
+  commit();
+  return next;
 }
 
 /**
@@ -1612,6 +1729,11 @@ export function deleteClient(clientId) {
   state.clients.splice(index, 1);
   delete state.shoppingLists[clientId];
   state.clientCatalog = state.clientCatalog.filter((entry) => entry.clientId !== clientId);
+  if (Array.isArray(state.settings?.homeHiddenClientIds)) {
+    state.settings.homeHiddenClientIds = state.settings.homeHiddenClientIds.filter(
+      (id) => id !== clientId
+    );
+  }
   if (state.activeClientId === clientId) {
     state.activeClientId = state.clients[0].id;
   }
