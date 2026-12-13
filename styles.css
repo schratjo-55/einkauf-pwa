@@ -780,28 +780,39 @@ select:focus-visible {
 
 /* --- Direkter Abschluss-Button am unteren Ende der Einkaufsliste --- */
 
-.shopping-complete-wrap {
+.shopping-view {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 18px;
-  padding-top: 12px;
+  min-height: 100%;
+}
+
+.shopping-complete-wrap {
+  margin-top: auto;
+  padding-top: 18px;
   border-top: 1px solid var(--border-subtle);
 }
 
-.shopping-bulk-btn {
-  min-height: 44px;
-  font-size: 13.5px;
-  color: var(--text-secondary);
+.shopping-complete-btn {
+  min-height: 48px;
+  font-size: 15px;
+  font-weight: 700;
+  gap: 8px;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.shopping-complete-btn {
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+.shopping-complete-btn.is-accent {
+  background-color: var(--accent-primary-tint);
+  border: 1.5px solid rgba(52, 211, 153, 0.65);
+  color: var(--accent-primary);
+}
+
+.shopping-complete-btn.is-accent:active {
+  background-color: rgba(52, 211, 153, 0.24);
 }
 
 .shopping-complete-btn.is-armed {
   background-color: var(--accent-warn-tint);
-  border: 1px solid rgba(245, 158, 11, 0.72);
+  border: 1.5px solid rgba(245, 158, 11, 0.78);
   color: var(--accent-warn);
 }
 
@@ -1288,7 +1299,7 @@ select:focus-visible {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 8px 12px;
 }
 
@@ -1371,9 +1382,29 @@ select:focus-visible {
   inset: -2px;
 }
 
+.input-action-btn {
+  position: relative;
+  width: 44px;
+  height: 46px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.input-action-btn:active {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
 .camera-btn {
   position: relative;
-  width: 46px;
+  width: 44px;
   height: 46px;
   flex-shrink: 0;
   border-radius: var(--radius-md);
@@ -1419,7 +1450,7 @@ select:focus-visible {
   position: relative;
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   background-color: var(--bg-base);
   border-top: 1px solid var(--border-subtle);
   padding-bottom: 0;
@@ -1480,6 +1511,10 @@ select:focus-visible {
 }
 
 /* --- Snackbar --- */
+
+.app-shell.is-home-tab .snackbar {
+  bottom: 68px;
+}
 
 .snackbar {
   position: absolute;
@@ -2643,6 +2678,14 @@ select:focus-visible {
   min-width: 30px;
   height: 36px;
   margin-left: -4px;
+  opacity: 0.35;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.drag-handle.is-compact:hover,
+.drag-handle.is-compact:active,
+.category-section.is-dragging .drag-handle.is-compact {
+  opacity: 1;
 }
 
 .drag-handle.is-compact::after {
@@ -3048,6 +3091,182 @@ select:focus-visible {
   opacity: 0.48;
   cursor: default;
   pointer-events: none;
+}
+
+/* --- Startbildschirm / Übersicht (v19) --- */
+
+.home-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 12px;
+}
+
+.home-client-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.home-client-card.is-single-client {
+  padding: 12px;
+  gap: 10px;
+}
+
+.home-client-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.home-client-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.home-client-name {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-client-card.is-single-client .home-client-name {
+  font-size: 14.5px;
+}
+
+.home-client-badge {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-variant-numeric: tabular-nums;
+}
+
+.home-client-badge.has-open {
+  background-color: var(--accent-primary-tint);
+  color: var(--accent-primary);
+}
+
+.home-client-badge.is-done {
+  color: var(--text-muted);
+  background-color: var(--bg-elevated);
+}
+
+.home-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.home-shop-tile {
+  min-height: 56px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 6px;
+  text-align: left;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.home-shop-tile:active {
+  transform: scale(0.985);
+}
+
+.home-shop-tile.has-open {
+  background-color: rgba(52, 211, 153, 0.09);
+  border: 1.5px solid rgba(52, 211, 153, 0.55);
+  color: var(--text-primary);
+}
+
+.home-shop-tile.is-empty {
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  opacity: 0.72;
+}
+
+.home-shop-tile.is-add-tile {
+  background-color: transparent;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.home-shop-tile.is-add-tile:active {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.home-shop-tile-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-shop-tile-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.home-tile-count {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-primary);
+  color: #0b1410;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-tile-photo-ind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-primary);
+}
+
+.home-tile-photo-ind .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.home-tile-empty-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.home-add-client-btn {
+  min-height: 44px;
+  color: var(--text-secondary);
 }
 
 /* --- iOS Safari Standalone & Tastatur-Isolation (ohne Einfluss auf Android Chrome) --- */

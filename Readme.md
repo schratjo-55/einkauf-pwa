@@ -3,6 +3,7 @@
 Eine schnelle, **100 % lokale und offline-fähige Einkaufslisten-PWA** für den österreichischen Supermarktalltag — gebaut in reinem Vanilla HTML5, CSS3 und ES-Modulen (Zero-Build, kein Framework, keine Cloud, kein Konto).
 
 ## Highlights
+- **Übersicht-Startbildschirm:** Beim Start zeigt die App sofort alle Klienten und ihre Geschäfte als aufgeräumtes 2-Spalten-Kachel-Dashboard (offene Listen inkl. Foto-Zettel zuerst grün hervorgehoben) für direkten 1-Tap-Einstieg.
 - **Mandanten & Geschäfte:** Beliebig viele Klienten (z. B. *Privat*, *Oma*, *Familie*) mit eigenen Geschäfts-Listen (*Billa, Spar, Hofer, Lidl, Bipa, DM, Apotheke …*) und individuellem Supermarkt-Laufweg pro Geschäft.
 - **Dreistufige Auswahllisten:** Gemeinsamer Grundkatalog + klientenspezifische Overrides + kuratierte Auswahllisten pro Klient & Geschäft inkl. 1-Tap-Bestückungsmodus.
 - **Offline-Foto-Zettel:** Handgeschriebene Einkaufszettel fotografieren oder aus der Galerie laden, heranzoomen und Artikel direkt mit verschiebbaren roten Durchstreich-Linien abstreichen.
@@ -40,7 +41,7 @@ Sobald eine neue Version bereitsteht, erscheint oben automatisch ein unaufdringl
 | **Wischen nach links** *(Auswahlliste Geschäft/Klient)* | Artikel nur aus dieser Auswahlliste entfernen (Gesamtkatalog bleibt) |
 | **Gedrückt halten auf Chips** | Geschäfts-Chips sortieren sich in der Einkaufsliste automatisch nach offenen Einträgen; feste Reihenfolge in der Auswahlliste sowie Kategorie-Chips per Long-Press umsortieren |
 | **`⋮⋮`-Griff ziehen** | Laufweg pro Geschäft sowie Klienten und Geschäfte vertikal sortieren |
-| **Schnelleingabe unten** | Versteht Mengen, Einheiten & Notizen, z. B. `250 g Faschiertes` oder `2x Milch (laktosefrei)` (Grundkatalog bleibt sauber) |
+| **Schnelleingabe & Liste einfügen** | Versteht Mengen, Einheiten & Notizen, z. B. `250 g Faschiertes` oder `2x Milch (laktosefrei)` (Grundkatalog bleibt sauber); über das Clipboard-Icon neben der Kamera lässt sich eine ganze Textliste per 1-Tap einfügen |
 | **Foto-Zettel (Durchstreichen)** | Tippen = rote Linie setzen · Mitte ziehen = verschieben · Linienenden ziehen = Länge anpassen · kurzer Tap = Linie entfernen |
 | **Sonnen-Icon im Header** | Hält das Display beim Einkaufen aktiv (Screen Wake Lock, auf unterstützten Browsern) |
 | **Android-Zurück-Geste** | Schließt der Reihe nach Foto-Zettel, offene Menüs/Sheets und Bestückungsmodus |

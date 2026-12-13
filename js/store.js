@@ -1116,6 +1116,62 @@ export function getOrderedShopsForBar(
 }
 
 /**
+ * Reine View-Model-Aufbereitung für den Startbildschirm („Übersicht“, v19):
+ * - Bewahrt die Klienten-Reihenfolge aus appState.clients ohne Mutation.
+ * - Sortiert Geschäfte je Klient nach v18-Logik (absteigend nach offenen Artikeln + Foto-Zetteln,
+ *   stabiler manueller Tie-Breaker bei Gleichstand und 0, Allgemein regulär dabei).
+ */
+export function buildHomeOverviewData(appState, photoCountsByKey) {
+  if (!appState || !Array.isArray(appState.clients)) return [];
+
+  return appState.clients.map((client) => {
+    const rawShops = Array.isArray(client.shops) ? client.shops : [];
+    const list = Array.isArray(appState.shoppingLists?.[client.id])
+      ? appState.shoppingLists[client.id]
+      : [];
+
+    const openByShop = {};
+    for (const item of list) {
+      if (item && item.status === 'open') {
+        const sid = item.shopId || DEFAULT_SHOP_ID;
+        openByShop[sid] = (openByShop[sid] || 0) + 1;
+      }
+    }
+
+    const badgeCountByShopId = {};
+    const photoByShop = {};
+    for (const shop of rawShops) {
+      const openCount = openByShop[shop.id] || 0;
+      const photoCount = getPhotoCountFromMap(photoCountsByKey, client.id, shop.id);
+      photoByShop[shop.id] = photoCount;
+      badgeCountByShopId[shop.id] = openCount + photoCount;
+    }
+
+    const orderedShops = getOrderedShopsForBar(rawShops, badgeCountByShopId, 'list');
+    const activeShopId = client.activeShopId || rawShops[0]?.id || DEFAULT_SHOP_ID;
+
+    return {
+      client,
+      totalOpenCount: computeClientBadgeCount(appState, client.id, photoCountsByKey),
+      shops: orderedShops.map((shop) => {
+        const openCount = openByShop[shop.id] || 0;
+        const photoCount = photoByShop[shop.id] || 0;
+        const badgeCount = openCount + photoCount;
+        return {
+          shop,
+          openCount,
+          photoCount,
+          badgeCount,
+          hasOpen: badgeCount > 0,
+          isActive:
+            client.id === appState.activeClientId && shop.id === activeShopId,
+        };
+      }),
+    };
+  });
+}
+
+/**
  * Pure Badge-Berechnung für einen Klienten: offene Artikel + gespeicherte Foto-Zettel über alle Geschäfte.
  */
 export function computeClientBadgeCount(appState, clientId, photoCountsByKey) {
@@ -3459,9 +3515,16 @@ export function getCompleteShoppingButtonState({
   outOfStockCount = 0,
   photoCount = 0,
 } = {}) {
-  const hasAny = openCount + doneCount + outOfStockCount + photoCount > 0;
+  const totalItems = openCount + doneCount + outOfStockCount;
+  const hasAny = totalItems + photoCount > 0;
   if (!hasAny) {
-    return { visible: false, variant: 'hidden', label: '', isAllDone: false };
+    return {
+      visible: false,
+      variant: 'hidden',
+      label: '',
+      isAllDone: false,
+      hasProgress: false,
+    };
   }
   if (openCount === 0) {
     return {
@@ -3469,13 +3532,24 @@ export function getCompleteShoppingButtonState({
       variant: 'primary',
       label: 'Einkauf fertig – Liste leeren',
       isAllDone: true,
+      hasProgress: true,
+    };
+  }
+  if (doneCount > 0) {
+    return {
+      visible: true,
+      variant: 'primary',
+      label: `Einkauf abschließen (${doneCount}/${totalItems})`,
+      isAllDone: false,
+      hasProgress: true,
     };
   }
   return {
     visible: true,
-    variant: 'secondary',
+    variant: 'accent',
     label: 'Einkauf abschließen',
     isAllDone: false,
+    hasProgress: false,
   };
 }
 

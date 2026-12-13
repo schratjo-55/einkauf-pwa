@@ -17,6 +17,7 @@ import {
   SHOP_SUGGESTIONS,
   UNITS,
   analyzeBulkImport,
+  buildHomeOverviewData,
   canDecreaseQty,
   computeClientBadgeCount,
   computeShopBadgeCount,
@@ -603,6 +604,7 @@ export function createOverlayHistoryController({
 
 export function createUI(actions) {
   const dom = {
+    appShell: document.querySelector('.app-shell'),
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
@@ -617,8 +619,10 @@ export function createUI(actions) {
     searchInput: document.getElementById('search-input'),
     searchClearBtn: document.getElementById('search-clear-btn'),
     quickAddBtn: document.getElementById('quick-add-btn'),
+    bulkImportBtn: document.getElementById('bulk-import-btn'),
     cameraBtn: document.getElementById('camera-btn'),
     badgePhotos: document.getElementById('badge-photos'),
+    tabHome: document.getElementById('tab-home'),
     tabList: document.getElementById('tab-list'),
     tabCatalog: document.getElementById('tab-catalog'),
     badgeList: document.getElementById('badge-list'),
@@ -644,8 +648,10 @@ export function createUI(actions) {
   dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientsSheet());
   dom.wakeLockBtn?.addEventListener('click', () => actions.onToggleWakeLock?.());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
+  dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
 
+  dom.tabHome?.addEventListener('click', () => actions.onSwitchTab('home'));
   dom.tabList.addEventListener('click', () => actions.onSwitchTab('list'));
   dom.tabCatalog.addEventListener('click', () => actions.onSwitchTab('catalog'));
 
@@ -1399,19 +1405,34 @@ export function createUI(actions) {
         : 'Foto-Zettel aufnehmen oder auswählen'
     );
 
+    const isHome = viewState.activeTab === 'home';
     const isList = viewState.activeTab === 'list';
-    dom.tabList.classList.toggle('is-active', isList);
-    dom.tabCatalog.classList.toggle('is-active', !isList);
-    if (isList) {
-      dom.tabList.setAttribute('aria-current', 'page');
-      dom.tabCatalog.removeAttribute('aria-current');
-    } else {
-      dom.tabCatalog.setAttribute('aria-current', 'page');
-      dom.tabList.removeAttribute('aria-current');
+    const isCatalog = viewState.activeTab === 'catalog';
+
+    dom.appShell?.classList.toggle('is-home-tab', isHome);
+    dom.shopBar.hidden = isHome;
+    dom.quickInputForm.hidden = isHome;
+    if (dom.bulkImportBtn) {
+      dom.bulkImportBtn.hidden = !isList;
+    }
+
+    const tabs = [
+      [dom.tabHome, isHome],
+      [dom.tabList, isList],
+      [dom.tabCatalog, isCatalog],
+    ];
+    for (const [btn, active] of tabs) {
+      if (!btn) continue;
+      btn.classList.toggle('is-active', active);
+      if (active) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
     }
 
     dom.searchInput.placeholder = isList
-      ? 'Artikel suchen oder hinzufügen…'
+      ? 'Artikel hinzufügen…'
       : viewState.selectionPickMode
         ? 'Gesamtkatalog durchsuchen…'
         : 'Katalog durchsuchen…';
@@ -1771,6 +1792,105 @@ export function createUI(actions) {
     return li;
   }
 
+  // --- Rendering: Startbildschirm („Übersicht“, Tab home, v19) ---
+
+  function renderHomeView(state, viewState) {
+    const cards = buildHomeOverviewData(state, viewState.photoCountsByKey);
+    const isSingleClient = cards.length === 1;
+
+    const view = el('div', 'home-view');
+    view.id = 'view-home';
+
+    for (const card of cards) {
+      const section = el(
+        'section',
+        isSingleClient ? 'home-client-card is-single-client' : 'home-client-card'
+      );
+
+      const header = el('div', 'home-client-header');
+      const titleLeft = el('div', 'home-client-title-wrap');
+      const dot = el('span', 'client-dot');
+      dot.style.backgroundColor = card.client.color;
+      titleLeft.append(dot, el('h2', 'home-client-name', card.client.name));
+
+      const statusBadge = el(
+        'span',
+        card.totalOpenCount > 0 ? 'home-client-badge has-open' : 'home-client-badge is-done',
+        card.totalOpenCount > 0 ? `${card.totalOpenCount} offen` : 'Alles erledigt'
+      );
+      header.append(titleLeft, statusBadge);
+      section.appendChild(header);
+
+      const grid = el('div', 'home-shop-grid');
+      for (const entry of card.shops) {
+        const tileClasses = ['home-shop-tile'];
+        tileClasses.push(entry.hasOpen ? 'has-open' : 'is-empty');
+        if (entry.isActive) tileClasses.push('is-current');
+
+        const tile = el('button', tileClasses.join(' '));
+        tile.type = 'button';
+        tile.dataset.clientId = card.client.id;
+        tile.dataset.shopId = entry.shop.id;
+
+        tile.appendChild(el('span', 'home-shop-tile-name', entry.shop.name));
+
+        const meta = el('div', 'home-shop-tile-meta');
+        if (entry.photoCount > 0) {
+          const photoInd = el('span', 'home-tile-photo-ind');
+          photoInd.setAttribute(
+            'title',
+            entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
+          );
+          photoInd.setAttribute(
+            'aria-label',
+            entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
+          );
+          photoInd.appendChild(ICONS.camera());
+          meta.appendChild(photoInd);
+        }
+
+        if (entry.hasOpen) {
+          meta.appendChild(el('span', 'home-tile-count', String(entry.badgeCount)));
+        } else {
+          meta.appendChild(el('span', 'home-tile-empty-label', 'Leer'));
+        }
+
+        tile.appendChild(meta);
+        tile.addEventListener('click', () => {
+          actions.onOpenShopFromHome(card.client.id, entry.shop.id);
+        });
+        grid.appendChild(tile);
+      }
+
+      const addShopTile = el('button', 'home-shop-tile is-add-tile');
+      addShopTile.type = 'button';
+      addShopTile.setAttribute('aria-label', `Geschäft für ${card.client.name} hinzufügen`);
+      addShopTile.append(ICONS.plus(), el('span', '', 'Geschäft'));
+      addShopTile.addEventListener('click', () => {
+        actions.onAddShopForClientFromHome(card.client.id);
+      });
+      grid.appendChild(addShopTile);
+
+      section.appendChild(grid);
+      view.appendChild(section);
+    }
+
+    const addClientBtn = el(
+      'button',
+      'btn btn-secondary btn-block home-add-client-btn',
+      '+ Neuer Klient'
+    );
+    addClientBtn.type = 'button';
+    addClientBtn.addEventListener('click', () => {
+      actions.onOpenNewClientFromHome();
+    });
+    view.appendChild(addClientBtn);
+
+    dom.mainContent.replaceChildren(view);
+  }
+
+  // --- Rendering: Einkaufsliste (Tab list) ---
+
   function renderShoppingList(state) {
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
@@ -1778,7 +1898,8 @@ export function createUI(actions) {
     const list = getListForShop(state.activeClientId, activeShop.id);
     const photoCount = getPhotoCountForShop(state.activeClientId, activeShop.id);
 
-    const frag = document.createDocumentFragment();
+    const view = el('div', 'shopping-view');
+    view.id = 'view-shopping';
 
     if (photoCount > 0) {
       const chip = el('button', 'photo-banner-chip');
@@ -1790,15 +1911,10 @@ export function createUI(actions) {
       );
       chip.append(left, el('span', 'photo-banner-action', 'Öffnen ›'));
       chip.addEventListener('click', () => actions.onOpenPhotoViewer());
-      frag.appendChild(chip);
+      view.appendChild(chip);
     }
 
-    function buildCompleteShoppingSection({
-      openCount,
-      doneCount,
-      outOfStockCount,
-      showBulkShortcut = false,
-    }) {
+    function buildCompleteShoppingSection({ openCount, doneCount, outOfStockCount }) {
       const btnState = getCompleteShoppingButtonState({
         openCount,
         doneCount,
@@ -1819,8 +1935,8 @@ export function createUI(actions) {
       const btn = el(
         'button',
         btnState.variant === 'primary'
-          ? 'btn btn-primary btn-block shopping-complete-btn'
-          : 'btn btn-secondary btn-block shopping-complete-btn'
+          ? 'btn btn-primary btn-block shopping-complete-btn is-primary'
+          : 'btn btn-block shopping-complete-btn is-accent'
       );
       btn.type = 'button';
 
@@ -1832,9 +1948,7 @@ export function createUI(actions) {
           btn.appendChild(el('span', '', 'Nochmal tippen zum Leeren'));
           btn.setAttribute('aria-label', 'Nochmal tippen zum Leeren der Einkaufsliste');
         } else {
-          if (btnState.isAllDone) {
-            btn.appendChild(ICONS.check());
-          }
+          btn.appendChild(ICONS.check());
           btn.appendChild(el('span', '', btnState.label));
           btn.setAttribute('aria-label', btnState.label);
         }
@@ -1858,15 +1972,6 @@ export function createUI(actions) {
       });
 
       wrap.appendChild(btn);
-
-      if (showBulkShortcut) {
-        const bulkBtn = el('button', 'btn btn-secondary btn-block shopping-bulk-btn');
-        bulkBtn.type = 'button';
-        bulkBtn.append(ICONS.clipboard(), el('span', '', '+ Liste einfügen (Bulk)'));
-        bulkBtn.addEventListener('click', () => actions.onOpenBulkImportSheet());
-        wrap.appendChild(bulkBtn);
-      }
-
       return wrap;
     }
 
@@ -1894,12 +1999,12 @@ export function createUI(actions) {
 
       const bulkImportBtn = el('button', 'btn btn-secondary');
       bulkImportBtn.type = 'button';
-      bulkImportBtn.append(ICONS.clipboard(), el('span', '', 'Bulk-Liste importieren'));
+      bulkImportBtn.append(ICONS.clipboard(), el('span', '', 'Liste einfügen'));
       bulkImportBtn.addEventListener('click', () => actions.onOpenBulkImportSheet());
 
       actWrap.append(toCatalogBtn, bulkImportBtn);
       empty.appendChild(actWrap);
-      frag.appendChild(empty);
+      view.appendChild(empty);
 
       const completeSection = buildCompleteShoppingSection({
         openCount: 0,
@@ -1907,10 +2012,10 @@ export function createUI(actions) {
         outOfStockCount: 0,
       });
       if (completeSection) {
-        frag.appendChild(completeSection);
+        view.appendChild(completeSection);
       }
 
-      dom.mainContent.replaceChildren(frag);
+      dom.mainContent.replaceChildren(view);
       return;
     }
 
@@ -1971,7 +2076,7 @@ export function createUI(actions) {
           },
         });
       }
-      frag.appendChild(categoriesWrap);
+      view.appendChild(categoriesWrap);
     }
 
     if (outOfStockItems.length > 0) {
@@ -1986,7 +2091,7 @@ export function createUI(actions) {
         ul.appendChild(buildListRow(item));
       }
       oosSection.append(header, ul);
-      frag.appendChild(oosSection);
+      view.appendChild(oosSection);
     }
 
     if (doneItems.length > 0) {
@@ -2018,20 +2123,19 @@ export function createUI(actions) {
         doneSection.appendChild(ul);
       }
 
-      frag.appendChild(doneSection);
+      view.appendChild(doneSection);
     }
 
     const completeSection = buildCompleteShoppingSection({
       openCount: openItems.length,
       doneCount: doneItems.length,
       outOfStockCount: outOfStockItems.length,
-      showBulkShortcut: true,
     });
     if (completeSection) {
-      frag.appendChild(completeSection);
+      view.appendChild(completeSection);
     }
 
-    dom.mainContent.replaceChildren(frag);
+    dom.mainContent.replaceChildren(view);
   }
 
   /**
@@ -3845,7 +3949,7 @@ export function createUI(actions) {
     const { activeClient, activeShop } = ctx;
 
     openSheet(
-      'Bulk-Text-Import',
+      'Liste einfügen',
       (body, close) => {
         let target = ctx.defaultTarget;
 
@@ -4428,7 +4532,7 @@ export function createUI(actions) {
       dataField.appendChild(el('span', 'form-label', 'Daten & Import'));
 
       const dataActions = el('div', 'sheet-actions');
-      const bulkBtn = el('button', 'btn btn-secondary btn-block', 'Bulk-Text-Import');
+      const bulkBtn = el('button', 'btn btn-secondary btn-block', 'Liste einfügen');
       bulkBtn.type = 'button';
       bulkBtn.addEventListener('click', () => {
         actions.onOpenBulkImportSheet();
@@ -4482,7 +4586,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v18)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v19)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4490,8 +4594,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v18`
-          : `Speicher: ${persistLabel} · v18`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v19`
+          : `Speicher: ${persistLabel} · v19`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -4500,6 +4604,12 @@ export function createUI(actions) {
 
   function render(state, viewState) {
     renderChrome(state, viewState);
+    if (viewState.activeTab === 'home') {
+      dom.suggestionsPopover.hidden = true;
+      dom.suggestionsPopover.replaceChildren();
+      renderHomeView(state, viewState);
+      return;
+    }
     renderShopBar(state, viewState);
     renderSuggestions(state, viewState);
     if (viewState.activeTab === 'list') {
@@ -4510,6 +4620,7 @@ export function createUI(actions) {
   }
 
   function renderSearchOnly(state, viewState) {
+    if (viewState.activeTab === 'home') return;
     syncSearchControls(viewState);
     if (viewState.activeTab === 'list') {
       renderSuggestions(state, viewState);

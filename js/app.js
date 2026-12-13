@@ -13,7 +13,7 @@ import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import { normalizeItemName } from './categories.js';
 
 const viewState = {
-  activeTab: 'list', // 'list' | 'catalog'
+  activeTab: 'home', // 'home' | 'list' | 'catalog'
   searchQuery: '',
   catalogCategory: 'all',
   catalogScope: 'all', // 'shop' | 'client' | 'all'
@@ -106,7 +106,38 @@ const actions = {
     renderApp();
   },
 
+  onOpenShopFromHome(clientId, shopId) {
+    cancelCatalogSearchDebounce();
+    photoViewer?.close();
+    resetSelectionPickMode();
+    const state = store.getState();
+    if (clientId && state && clientId !== state.activeClientId) {
+      store.setActiveClient(clientId);
+    }
+    if (shopId) {
+      store.setActiveShop(shopId, clientId || store.getState()?.activeClientId);
+    }
+    syncCatalogScopeFallback();
+    viewState.activeTab = 'list';
+    viewState.suggestionsOpen = false;
+    renderApp();
+  },
+
+  onAddShopForClientFromHome(clientId) {
+    const state = store.getState();
+    if (clientId && state && clientId !== state.activeClientId) {
+      store.setActiveClient(clientId);
+      syncCatalogScopeFallback();
+    }
+    ui.openShopsSheet(store.getState(), viewState);
+  },
+
+  onOpenNewClientFromHome() {
+    ui.openClientsSheet(store.getState(), viewState);
+  },
+
   onSearchInput(value) {
+    if (viewState.activeTab === 'home') return;
     viewState.searchQuery = value;
     viewState.suggestionsOpen = viewState.activeTab === 'list' && value.trim().length > 0;
     cancelCatalogSearchDebounce();
@@ -133,6 +164,7 @@ const actions = {
   },
 
   onCloseSuggestions() {
+    if (viewState.activeTab === 'home') return;
     viewState.suggestionsOpen = false;
     renderSearchOnly();
   },
