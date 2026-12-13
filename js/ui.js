@@ -17,10 +17,12 @@ import {
   SHOP_SUGGESTIONS,
   UNITS,
   analyzeBulkImport,
+  applyDraftToCatalogSuggestion,
   buildHomeOverviewData,
   canDecreaseQty,
   computeClientBadgeCount,
   computeShopBadgeCount,
+  extractQuickSearchDraft,
   formatNumberDeAT,
   formatQty,
   getActiveShop,
@@ -35,6 +37,7 @@ import {
   getPhotoCountForShop,
   getPhotoCountFromMap,
   getShoppingActionButtonState,
+  getUiComplexityState,
   getUnusedBaseCatalogItems,
   hasCustomShopCategoryOrder,
   isItemInActiveCuratedSelection,
@@ -46,6 +49,7 @@ import {
   resolveBulkImportContext,
   searchCatalogWithFallback,
   searchMergedCatalog,
+  shouldShowUnusedCatalogFilter,
   stepQty,
 } from './store.js';
 
@@ -612,6 +616,7 @@ export function createOverlayHistoryController({
 export function createUI(actions) {
   const dom = {
     appShell: document.querySelector('.app-shell'),
+    headerSimpleTitle: document.getElementById('header-simple-title'),
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
@@ -619,7 +624,6 @@ export function createUI(actions) {
     homeClientFilterBtn: document.getElementById('home-client-filter-btn'),
     homeClientFilterLabel: document.getElementById('home-client-filter-label'),
     homeClientFilterMenu: document.getElementById('home-client-filter-menu'),
-    wakeLockBtn: document.getElementById('wake-lock-btn'),
     menuBtn: document.getElementById('menu-btn'),
     shopBar: document.getElementById('shop-bar'),
     updateBanner: document.getElementById('update-banner'),
@@ -627,12 +631,15 @@ export function createUI(actions) {
     snackbar: document.getElementById('snackbar'),
     suggestionsPopover: document.getElementById('suggestions-popover'),
     quickInputForm: document.getElementById('quick-input-form'),
+    inputIconAdd: document.getElementById('input-icon-add'),
+    inputIconSearch: document.getElementById('input-icon-search'),
     searchInput: document.getElementById('search-input'),
     searchClearBtn: document.getElementById('search-clear-btn'),
     quickAddBtn: document.getElementById('quick-add-btn'),
     bulkImportBtn: document.getElementById('bulk-import-btn'),
     cameraBtn: document.getElementById('camera-btn'),
     badgePhotos: document.getElementById('badge-photos'),
+    bottomTabs: document.getElementById('bottom-tabs'),
     tabHome: document.getElementById('tab-home'),
     tabList: document.getElementById('tab-list'),
     tabCatalog: document.getElementById('tab-catalog'),
@@ -781,7 +788,6 @@ export function createUI(actions) {
   dom.homeClientFilterMenu?.addEventListener('click', (e) => {
     e.stopPropagation();
   });
-  dom.wakeLockBtn?.addEventListener('click', () => actions.onToggleWakeLock?.());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
@@ -1420,7 +1426,12 @@ export function createUI(actions) {
         viewState.photoCountsByKey
       );
     }
-    const orderedShops = getOrderedShopsForBar(rawShops, badgeCountByShopId, activeTab);
+    const orderedShops = getOrderedShopsForBar(
+      rawShops,
+      badgeCountByShopId,
+      activeTab,
+      viewState.frozenShopOrder
+    );
 
     const strip = el('div', 'shop-strip');
     strip.setAttribute('role', 'tablist');
@@ -1508,23 +1519,8 @@ export function createUI(actions) {
       dom.headerClientName.textContent = activeClient.name;
     }
 
-    if (dom.wakeLockBtn) {
-      const supported = Boolean(viewState.wakeLockSupported);
-      dom.wakeLockBtn.hidden = !supported;
-      if (supported) {
-        const enabled = state.settings?.wakeLockEnabled !== false;
-        dom.wakeLockBtn.classList.toggle('is-active', enabled);
-        dom.wakeLockBtn.setAttribute('aria-pressed', String(enabled));
-        dom.wakeLockBtn.setAttribute(
-          'aria-label',
-          enabled ? 'Bildschirm wach halten: aktiv' : 'Bildschirm wach halten: aus'
-        );
-        dom.wakeLockBtn.setAttribute(
-          'title',
-          enabled ? 'Display bleibt an (tippen zum Deaktivieren)' : 'Display wach halten'
-        );
-      }
-    }
+    const complexity = getUiComplexityState(state);
+    const { isSimpleMode } = complexity;
 
     const activeShop = getActiveShop(state.activeClientId);
     const listBadgeCount = computeShopBadgeCount(
@@ -1552,43 +1548,61 @@ export function createUI(actions) {
         : 'Foto-Zettel aufnehmen oder auswählen'
     );
 
-    const isHome = viewState.activeTab === 'home';
-    const isList = viewState.activeTab === 'list';
+    const isHome = !isSimpleMode && viewState.activeTab === 'home';
+    const isList = viewState.activeTab === 'list' || (isSimpleMode && viewState.activeTab === 'home');
     const isCatalog = viewState.activeTab === 'catalog';
 
     dom.appShell?.classList.toggle('is-home-tab', isHome);
-    dom.clientSwitcherBtn.hidden = isHome;
-    if (dom.homeClientFilterWrap) {
-      dom.homeClientFilterWrap.hidden = !isHome;
-    }
-    if (!isHome && homeFilterOpen) {
-      closeHomeFilter();
-    }
-    if (isHome && dom.homeClientFilterBtn && dom.homeClientFilterLabel) {
-      const clients = getAlphabeticalClients(state.clients || []);
-      const totalCount = clients.length;
-      const validIds = new Set(clients.map((c) => c.id));
-      const hiddenCount = (state.settings?.homeHiddenClientIds || []).filter((id) =>
-        validIds.has(id)
-      ).length;
-      const visibleCount = Math.max(0, totalCount - hiddenCount);
-      const isFiltered = hiddenCount > 0;
 
-      dom.homeClientFilterBtn.classList.toggle('is-filtered', isFiltered);
-      dom.homeClientFilterLabel.textContent = isFiltered
-        ? `Klienten (${visibleCount}/${totalCount})`
-        : 'Alle Klienten';
+    if (isSimpleMode) {
+      if (dom.headerSimpleTitle) {
+        dom.headerSimpleTitle.hidden = false;
+        dom.headerSimpleTitle.textContent = isCatalog ? 'Auswahlliste' : 'Einkaufsliste';
+      }
+      dom.clientSwitcherBtn.hidden = true;
+      if (dom.homeClientFilterWrap) dom.homeClientFilterWrap.hidden = true;
+      if (homeFilterOpen) closeHomeFilter();
+    } else {
+      if (dom.headerSimpleTitle) dom.headerSimpleTitle.hidden = true;
+      dom.clientSwitcherBtn.hidden = isHome;
+      if (dom.homeClientFilterWrap) {
+        dom.homeClientFilterWrap.hidden = !isHome;
+      }
+      if (!isHome && homeFilterOpen) {
+        closeHomeFilter();
+      }
+      if (isHome && dom.homeClientFilterBtn && dom.homeClientFilterLabel) {
+        const clients = getAlphabeticalClients(state.clients || []);
+        const totalCount = clients.length;
+        const validIds = new Set(clients.map((c) => c.id));
+        const hiddenCount = (state.settings?.homeHiddenClientIds || []).filter((id) =>
+          validIds.has(id)
+        ).length;
+        const visibleCount = Math.max(0, totalCount - hiddenCount);
+        const isFiltered = hiddenCount > 0;
 
-      if (homeFilterOpen) {
-        renderHomeFilterMenu(state, viewState);
+        dom.homeClientFilterBtn.classList.toggle('is-filtered', isFiltered);
+        dom.homeClientFilterLabel.textContent = isFiltered
+          ? `Personen (${visibleCount}/${totalCount})`
+          : 'Alle Personen';
+
+        if (homeFilterOpen) {
+          renderHomeFilterMenu(state, viewState);
+        }
       }
     }
 
-    dom.shopBar.hidden = isHome;
+    dom.shopBar.hidden = isHome || isSimpleMode;
     dom.quickInputForm.hidden = isHome;
     if (dom.bulkImportBtn) {
       dom.bulkImportBtn.hidden = isHome;
     }
+
+    if (dom.inputIconAdd) dom.inputIconAdd.hidden = !isList;
+    if (dom.inputIconSearch) dom.inputIconSearch.hidden = isList;
+
+    if (dom.tabHome) dom.tabHome.hidden = isSimpleMode;
+    dom.bottomTabs?.classList.toggle('is-two-tabs', isSimpleMode);
 
     const tabs = [
       [dom.tabHome, isHome],
@@ -1624,18 +1638,59 @@ export function createUI(actions) {
       return;
     }
 
+    const draft = extractQuickSearchDraft(q);
+    if (!draft) {
+      dom.suggestionsPopover.hidden = true;
+      dom.suggestionsPopover.replaceChildren();
+      return;
+    }
+
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
     const activeShop = getActiveShop(state.activeClientId);
+    const complexity = getUiComplexityState(state);
     const shopList = getListForShop(state.activeClientId, activeShop.id);
+    const frag = document.createDocumentFragment();
+
+    if (draft.isMultiEntry) {
+      const multiBtn = el('button', 'suggestion-item is-create');
+      multiBtn.type = 'button';
+      multiBtn.setAttribute('role', 'option');
+      const textWrap = el('div', 'suggestion-text');
+      textWrap.append(
+        el('span', 'suggestion-name', `+ ${draft.entryCount} Artikel hinzufügen`),
+        el(
+          'span',
+          'suggestion-meta',
+          complexity.isSimpleMode
+            ? 'Direkt auf deine Einkaufsliste'
+            : `für „${activeShop.name}“`
+        )
+      );
+      multiBtn.appendChild(textWrap);
+      multiBtn.addEventListener('click', () => {
+        actions.onQuickSubmit(q);
+      });
+      frag.appendChild(multiBtn);
+      dom.suggestionsPopover.replaceChildren(frag);
+      dom.suggestionsPopover.hidden = false;
+      return;
+    }
+
+    const searchTerm = draft.searchTerm || q;
     const matches = searchMergedCatalog(
       mergeCatalogForClient(state, state.activeClientId),
-      q
+      searchTerm
     );
-    const normQ = normalizeItemName(q);
-    const hasExactMatch = matches.some((m) => normalizeItemName(m.name) === normQ);
+    const normTerm = normalizeItemName(searchTerm);
+    const hasExactMatch = matches.some((m) => normalizeItemName(m.name) === normTerm);
 
-    const frag = document.createDocumentFragment();
+    const hasDraftPrefix = draft.hasExplicitQty || draft.hasExplicitUnit;
+    const draftQtyLabel = hasDraftPrefix
+      ? draft.unit
+        ? formatQty(draft.qty, draft.unit)
+        : `×${formatNumberDeAT(draft.qty)}`
+      : '';
 
     for (const item of matches.slice(0, 8)) {
       const btn = el('button', 'suggestion-item');
@@ -1645,12 +1700,20 @@ export function createUI(actions) {
       const textWrap = el('div', 'suggestion-text');
       const nameEl = el('span', 'suggestion-name', item.name);
       const metaParts = [];
-      if (item.note) metaParts.push(item.note);
-      if (item.unit || item.defaultQty !== 1) {
+      if (draft.hasExplicitNote) {
+        metaParts.push(draft.note);
+      } else if (item.note) {
+        metaParts.push(item.note);
+      }
+      if (!hasDraftPrefix && (item.unit || item.defaultQty !== 1)) {
         metaParts.push(formatQty(item.defaultQty, item.unit));
       }
-      if (item.source === 'override') metaParts.push(`Angepasst (${activeClient.name})`);
-      if (item.source === 'client') metaParts.push(`Nur ${activeClient.name}`);
+      if (complexity.hasMultiplePersons && item.source === 'override') {
+        metaParts.push(`Angepasst (${activeClient.name})`);
+      }
+      if (complexity.hasMultiplePersons && item.source === 'client') {
+        metaParts.push(`Nur ${activeClient.name}`);
+      }
       if (metaParts.length === 0) {
         metaParts.push(CATEGORY_MAP[item.category]?.label || 'Sonstiges');
       }
@@ -1658,6 +1721,10 @@ export function createUI(actions) {
 
       textWrap.append(nameEl, metaEl);
       btn.appendChild(textWrap);
+
+      if (draftQtyLabel) {
+        btn.appendChild(el('span', 'row-meta-tag suggestion-draft-tag', draftQtyLabel));
+      }
 
       const onList = findListItemForCatalog(shopList, item);
       if (onList) {
@@ -1674,13 +1741,13 @@ export function createUI(actions) {
       }
 
       btn.addEventListener('click', () => {
-        actions.onSelectCatalogSuggestion(item);
+        actions.onSelectCatalogSuggestion(item, draft);
       });
       frag.appendChild(btn);
     }
 
     if (!hasExactMatch) {
-      const autoCat = categorizeItem(q, state.learnedCategories);
+      const autoCat = categorizeItem(searchTerm, state.learnedCategories);
       const catLabel = CATEGORY_MAP[autoCat]?.label || 'Sonstiges';
       const createBtn = el('button', 'suggestion-item is-create');
       createBtn.type = 'button';
@@ -1689,7 +1756,13 @@ export function createUI(actions) {
       const textWrap = el('div', 'suggestion-text');
       textWrap.append(
         el('span', 'suggestion-name', `+ „${q}“ hinzufügen`),
-        el('span', 'suggestion-meta', `Kategorie: ${catLabel} · für „${activeShop.name}“`)
+        el(
+          'span',
+          'suggestion-meta',
+          complexity.isSimpleMode
+            ? `Kategorie: ${catLabel}`
+            : `Kategorie: ${catLabel} · für „${activeShop.name}“`
+        )
       );
       createBtn.appendChild(textWrap);
       createBtn.addEventListener('click', () => {
@@ -1979,11 +2052,11 @@ export function createUI(actions) {
     if (cards.length === 0 && totalClientsCount > 0) {
       const empty = el('section', 'empty-state home-filter-empty');
       empty.append(
-        el('h2', 'empty-state-title', 'Alle Klienten ausgeblendet'),
+        el('h2', 'empty-state-title', 'Alle Personen ausgeblendet'),
         el(
           'p',
           'empty-state-desc',
-          'Wähle oben im Filter einzelne Klienten aus oder blende wieder alle ein.'
+          'Wähle oben im Filter einzelne Personen aus oder blende wieder alle ein.'
         )
       );
       const actWrap = el('div', 'empty-state-actions');
@@ -2083,7 +2156,7 @@ export function createUI(actions) {
     const addClientBtn = el(
       'button',
       'btn btn-secondary btn-block home-add-client-btn',
-      '+ Neuer Klient'
+      '+ Neue Person'
     );
     addClientBtn.type = 'button';
     addClientBtn.addEventListener('click', () => {
@@ -2127,22 +2200,6 @@ export function createUI(actions) {
       }
 
       const wrap = el('div', 'shopping-complete-wrap');
-
-      if (btnState.mode === 'add_from_catalog') {
-        clearCompleteArm();
-        const addBtn = el(
-          'button',
-          'btn btn-block shopping-complete-btn is-neutral shopping-add-catalog-btn'
-        );
-        addBtn.type = 'button';
-        addBtn.setAttribute('aria-label', btnState.label);
-        addBtn.append(ICONS.plus(), el('span', '', btnState.label));
-        addBtn.addEventListener('click', () => {
-          actions.onAddFromCatalogForActiveShop();
-        });
-        wrap.appendChild(addBtn);
-        return wrap;
-      }
 
       const scopeKey = `${activeClient.id}:${activeShop.id}`;
       if (completeArmedKey && completeArmedKey !== scopeKey) {
@@ -2527,24 +2584,28 @@ export function createUI(actions) {
     const shopList = getListForShop(state.activeClientId, activeShop.id);
     const mergedAll = mergeCatalogForClient(state, state.activeClientId);
 
+    const complexity = getUiComplexityState(state);
+    const { isSimpleMode } = complexity;
     const hasNamedShop = Boolean(activeShop && activeShop.id !== DEFAULT_SHOP_ID);
-    const isPickMode = Boolean(viewState.selectionPickMode);
+    const isPickMode = !isSimpleMode && Boolean(viewState.selectionPickMode);
     const pickTarget = isPickMode
       ? viewState.selectionPickTarget === 'shop' && hasNamedShop
         ? 'shop'
         : 'client'
       : null;
-    const effectiveScope =
-      viewState.catalogScope === 'shop' && !hasNamedShop
+    const effectiveScope = isSimpleMode
+      ? 'all'
+      : viewState.catalogScope === 'shop' && !hasNamedShop
         ? 'client'
         : viewState.catalogScope || 'all';
     const counts = getCatalogScopeCounts(state, activeClient.id, activeShop.id);
 
-    // v15: Ungenutzte Gesamtkatalog-Artikel (nur in Gesamt außerhalb von selectionPickMode)
+    // v15/v23: Ungenutzte Gesamtkatalog-Artikel (nur in Gesamt außerhalb von selectionPickMode und nicht beim leeren Erststart)
     const unusedBaseItems = getUnusedBaseCatalogItems(state);
     const unusedCount = unusedBaseItems.length;
     const unusedIdSet = new Set(unusedBaseItems.map((b) => b.id));
-    const canShowUnusedFilter = !isPickMode && effectiveScope === 'all' && unusedCount > 0;
+    const canShowUnusedFilter =
+      !isPickMode && effectiveScope === 'all' && shouldShowUnusedCatalogFilter(state);
 
     if (viewState.catalogCategory === UNUSED_CATEGORY_FILTER && !canShowUnusedFilter) {
       viewState.catalogCategory = 'all';
@@ -2564,15 +2625,15 @@ export function createUI(actions) {
     if (isPickMode) {
       const banner = el('div', 'pick-mode-banner');
       banner.setAttribute('role', 'region');
-      banner.setAttribute('aria-label', 'Bestückungsmodus aktiv');
+      banner.setAttribute('aria-label', 'Artikel auswählen aktiv');
 
       const titleWrap = el('div', 'pick-mode-title-wrap');
       const dot = el('span', 'client-dot client-dot-sm');
       dot.style.backgroundColor = activeClient.color;
       const targetText =
         pickTarget === 'shop'
-          ? `Bestücken: ${activeClient.name} → ${activeShop.name}`
-          : `Bestücken: ${activeClient.name}`;
+          ? `Artikel auswählen: ${activeClient.name} → ${activeShop.name}`
+          : `Artikel auswählen: ${activeClient.name}`;
       const targetCount = pickTarget === 'shop' ? counts.shop : counts.client;
 
       titleWrap.append(
@@ -2587,7 +2648,7 @@ export function createUI(actions) {
 
       banner.append(titleWrap, doneBtn);
       stickyHeader.appendChild(banner);
-    } else {
+    } else if (!isSimpleMode) {
       const scopeBar = el('div', 'catalog-scope-bar');
       scopeBar.setAttribute('role', 'tablist');
       scopeBar.setAttribute('aria-label', 'Auswahllisten-Ebene wählen');
@@ -2620,7 +2681,7 @@ export function createUI(actions) {
 
       stickyHeader.appendChild(scopeBar);
 
-      // Schlanke Aktionszeile (~36 px) bei bereits befüllter Geschäfts- oder Klienten-Auswahlliste
+      // Schlanke Aktionszeile (~36 px) bei bereits befüllter Geschäfts- oder Personen-Auswahlliste
       const hasCuratedItemsInActiveScope =
         (effectiveScope === 'shop' && counts.shop > 0) ||
         (effectiveScope === 'client' && counts.client > 0);
@@ -2633,7 +2694,7 @@ export function createUI(actions) {
         const curateBtn = el('button', 'catalog-curate-btn');
         curateBtn.type = 'button';
         curateBtn.append(ICONS.plus(), el('span', '', 'Aus Gesamt'));
-        curateBtn.setAttribute('aria-label', `${curateLabel} aus Gesamtkatalog bestücken`);
+        curateBtn.setAttribute('aria-label', `${curateLabel} aus Gesamtkatalog auswählen`);
         curateBtn.addEventListener('click', () =>
           actions.onEnterSelectionPickMode(effectiveScope)
         );
@@ -2745,22 +2806,25 @@ export function createUI(actions) {
     const shopList = getListForShop(state.activeClientId, activeShop.id);
     const mergedAll = mergeCatalogForClient(state, state.activeClientId);
 
+    const complexity = getUiComplexityState(state);
+    const { isSimpleMode } = complexity;
     const hasNamedShop = Boolean(activeShop && activeShop.id !== DEFAULT_SHOP_ID);
-    const isPickMode = Boolean(viewState.selectionPickMode);
+    const isPickMode = !isSimpleMode && Boolean(viewState.selectionPickMode);
     const pickTarget = isPickMode
       ? viewState.selectionPickTarget === 'shop' && hasNamedShop
         ? 'shop'
         : 'client'
       : null;
-    const effectiveScope =
-      viewState.catalogScope === 'shop' && !hasNamedShop
+    const effectiveScope = isSimpleMode
+      ? 'all'
+      : viewState.catalogScope === 'shop' && !hasNamedShop
         ? 'client'
         : viewState.catalogScope || 'all';
 
     const unusedBaseItems = getUnusedBaseCatalogItems(state);
-    const unusedCount = unusedBaseItems.length;
     const unusedIdSet = new Set(unusedBaseItems.map((b) => b.id));
-    const canShowUnusedFilter = !isPickMode && effectiveScope === 'all' && unusedCount > 0;
+    const canShowUnusedFilter =
+      !isPickMode && effectiveScope === 'all' && shouldShowUnusedCatalogFilter(state);
     const isUnusedView =
       canShowUnusedFilter && viewState.catalogCategory === UNUSED_CATEGORY_FILTER;
 
@@ -2808,7 +2872,7 @@ export function createUI(actions) {
         el(
           'p',
           'empty-state-desc',
-          'Lege Grundkatalog-Artikel für alle Klienten an oder erstelle klientenspezifische Einträge & Overrides.'
+          'Lege Grundkatalog-Artikel für alle Personen an oder erstelle eigene Einträge.'
         )
       );
       const actWrap = el('div', 'empty-state-actions');
@@ -2864,29 +2928,32 @@ export function createUI(actions) {
 
       const actionsWrap = el('div', 'catalog-row-actions');
 
-      const assignBtn = el('button', 'icon-btn catalog-action-btn');
-      assignBtn.type = 'button';
-      assignBtn.setAttribute('aria-label', `${item.name} Auswahllisten zuordnen`);
-      assignBtn.setAttribute('title', 'Auswahllisten zuordnen');
-      if (effectiveScope === 'all') {
-        const curatedIn = isItemInActiveCuratedSelection(
-          state,
-          item,
-          activeClient.id,
-          activeShop.id
-        );
-        if (curatedIn) {
-          assignBtn.classList.add('is-in-selection');
-          assignBtn.setAttribute(
-            'title',
-            curatedIn === 'shop'
-              ? `In Auswahlliste „${activeShop.name}“`
-              : `In Auswahlliste „${activeClient.name}“`
+      if (!isSimpleMode) {
+        const assignBtn = el('button', 'icon-btn catalog-action-btn');
+        assignBtn.type = 'button';
+        assignBtn.setAttribute('aria-label', `${item.name} Auswahllisten zuordnen`);
+        assignBtn.setAttribute('title', 'Auswahllisten zuordnen');
+        if (effectiveScope === 'all') {
+          const curatedIn = isItemInActiveCuratedSelection(
+            state,
+            item,
+            activeClient.id,
+            activeShop.id
           );
+          if (curatedIn) {
+            assignBtn.classList.add('is-in-selection');
+            assignBtn.setAttribute(
+              'title',
+              curatedIn === 'shop'
+                ? `In Auswahlliste „${activeShop.name}“`
+                : `In Auswahlliste „${activeClient.name}“`
+            );
+          }
         }
+        assignBtn.appendChild(ICONS.assign());
+        assignBtn.addEventListener('click', () => actions.onOpenAssignSelectionsSheet(item));
+        actionsWrap.appendChild(assignBtn);
       }
-      assignBtn.appendChild(ICONS.assign());
-      assignBtn.addEventListener('click', () => actions.onOpenAssignSelectionsSheet(item));
 
       const editBtn = el('button', 'icon-btn catalog-action-btn');
       editBtn.type = 'button';
@@ -2895,7 +2962,7 @@ export function createUI(actions) {
       editBtn.appendChild(ICONS.edit());
       editBtn.addEventListener('click', () => actions.onOpenCatalogItemEditor(item, rowScope));
 
-      actionsWrap.append(assignBtn, editBtn);
+      actionsWrap.appendChild(editBtn);
 
       if (isOpenOnList) {
         const checkCircle = el('span', 'catalog-check-circle');
@@ -3307,7 +3374,7 @@ export function createUI(actions) {
   // --- Bottom-Sheet: Klienten-Umschalter & Verwaltung ---
 
   function openClientsSheet(state, viewState = {}) {
-    openSheet('Klienten', (body, close) => {
+    openSheet('Personen verwalten', (body, close) => {
       const listWrap = el('div', 'client-list');
 
       for (const client of state.clients) {
@@ -3342,7 +3409,7 @@ export function createUI(actions) {
         if (isActive) {
           const activeCheck = el('span', 'client-active-check');
           activeCheck.style.color = client.color;
-          activeCheck.setAttribute('aria-label', 'Aktiver Klient');
+          activeCheck.setAttribute('aria-label', 'Aktive Person');
           activeCheck.appendChild(ICONS.check());
           selectBtn.appendChild(activeCheck);
         }
@@ -3377,7 +3444,7 @@ export function createUI(actions) {
       body.appendChild(el('div', 'divider'));
 
       const form = el('form', 'form-field');
-      form.appendChild(el('span', 'form-label', 'Neuen Klienten anlegen'));
+      form.appendChild(el('span', 'form-label', 'Neue Person anlegen'));
 
       const nameInput = el('input', 'form-input');
       nameInput.type = 'text';
@@ -3405,7 +3472,7 @@ export function createUI(actions) {
       }
       form.appendChild(swatches);
 
-      const submitBtn = el('button', 'btn btn-primary btn-block', '+ Klient anlegen & wechseln');
+      const submitBtn = el('button', 'btn btn-primary btn-block', '+ Person anlegen & wechseln');
       submitBtn.type = 'submit';
       form.appendChild(submitBtn);
 
@@ -3422,7 +3489,7 @@ export function createUI(actions) {
   }
 
   function openEditClientSheet(client, canDelete) {
-    openSheet('Klient bearbeiten', (body, close) => {
+    openSheet('Person bearbeiten', (body, close) => {
       const form = el('form', 'sheet-body');
       form.style.padding = '0';
 
@@ -3463,7 +3530,7 @@ export function createUI(actions) {
 
       if (canDelete) {
         let confirmArmed = false;
-        const delBtn = el('button', 'btn btn-danger btn-block', 'Klient löschen');
+        const delBtn = el('button', 'btn btn-danger btn-block', 'Person löschen');
         delBtn.type = 'button';
         delBtn.addEventListener('click', () => {
           if (!confirmArmed) {
@@ -3477,7 +3544,7 @@ export function createUI(actions) {
         actionsWrap.appendChild(delBtn);
       } else {
         actionsWrap.appendChild(
-          el('span', 'form-hint', 'Der letzte verbleibende Klient kann nicht gelöscht werden.')
+          el('span', 'form-hint', 'Die letzte verbleibende Person kann nicht gelöscht werden.')
         );
       }
 
@@ -3496,7 +3563,11 @@ export function createUI(actions) {
 
   // --- Bottom-Sheet: Artikel-Detail-Sheet (Einkaufsliste) ---
 
-  function openItemDetailSheet(item, activeClient) {
+  function openItemDetailSheet(item, activeClient, state = lastRenderedState) {
+    const complexity = getUiComplexityState(state);
+    const shops = Array.isArray(activeClient?.shops) ? activeClient.shops : [];
+    const canChangeShop = complexity.hasMultipleShopsActive && shops.length > 1;
+
     openSheet('Artikel bearbeiten', (body, close) => {
       let currentStatus = item.status;
 
@@ -3548,6 +3619,23 @@ export function createUI(actions) {
       });
       catField.append(catSelect, catLearnHint);
 
+      // Geschäft wechseln (nur wenn die aktive Person > 1 Geschäft hat, v23)
+      let shopField = null;
+      let shopSelect = null;
+      if (canChangeShop) {
+        shopField = el('div', 'form-field');
+        shopField.appendChild(el('label', 'form-label', 'Geschäft'));
+        shopSelect = el('select', 'form-select');
+        const currentShopId = item.shopId || DEFAULT_SHOP_ID;
+        for (const s of shops) {
+          const opt = el('option', '', s.name);
+          opt.value = s.id;
+          if (s.id === currentShopId) opt.selected = true;
+          shopSelect.appendChild(opt);
+        }
+        shopField.appendChild(shopSelect);
+      }
+
       // Status
       const statusField = el('div', 'form-field');
       statusField.appendChild(el('span', 'form-label', 'Status'));
@@ -3578,8 +3666,12 @@ export function createUI(actions) {
       syncStatus();
       statusField.appendChild(seg);
 
+      form.append(nameField, noteField, qtyUnitEditor.element, catField);
+      if (shopField) form.appendChild(shopField);
+      form.appendChild(statusField);
+
       let overrideCheck = null;
-      if (item.catalogRef?.baseId) {
+      if (complexity.hasMultiplePersons && item.catalogRef?.baseId) {
         const label = el('label', 'checkbox-row');
         overrideCheck = document.createElement('input');
         overrideCheck.type = 'checkbox';
@@ -3588,12 +3680,10 @@ export function createUI(actions) {
           el(
             'span',
             '',
-            `Notiz, Einheit & Kategorie als Override für „${activeClient.name}“ speichern`
+            `Notiz, Einheit & Kategorie als individuelle Angabe für „${activeClient.name}“ speichern`
           )
         );
-        form.append(nameField, noteField, qtyUnitEditor.element, catField, statusField, label);
-      } else {
-        form.append(nameField, noteField, qtyUnitEditor.element, catField, statusField);
+        form.appendChild(label);
       }
 
       const actionsWrap = el('div', 'sheet-actions');
@@ -3619,6 +3709,7 @@ export function createUI(actions) {
           note: noteInput.value.trim(),
           category: catSelect.value,
           status: currentStatus,
+          shopId: shopSelect ? shopSelect.value : item.shopId || DEFAULT_SHOP_ID,
           saveAsClientOverride: Boolean(overrideCheck?.checked),
         });
         close();
@@ -3655,7 +3746,7 @@ export function createUI(actions) {
             el(
               'span',
               'form-hint',
-              'Klientenspezifischer Artikel – immer in der Klienten-Auswahlliste enthalten und optional Geschäften zuordenbar.'
+              'Eigener Artikel – immer in der Personen-Auswahlliste enthalten und optional Geschäften zuordenbar.'
             )
           );
         }
@@ -3698,7 +3789,7 @@ export function createUI(actions) {
 
           const chipsWrap = el('div', 'assign-shop-chips');
 
-          // 1. Allgemein (Klient) -> toggelt client.selectionIds
+          // 1. Allgemein (Person) -> toggelt client.selectionIds
           const clientChip = el('button', 'assign-shop-chip');
           clientChip.type = 'button';
 
@@ -3709,7 +3800,7 @@ export function createUI(actions) {
             if (isSelected) {
               clientChip.appendChild(ICONS.check());
             }
-            clientChip.appendChild(el('span', '', 'Allgemein (Klient)'));
+            clientChip.appendChild(el('span', '', 'Allgemein (Person)'));
           }
 
           if (isClientOnly) {
@@ -3717,7 +3808,7 @@ export function createUI(actions) {
             clientChip.disabled = true;
             clientChip.setAttribute(
               'title',
-              'Eigene Klienten-Artikel sind immer in der Klienten-Auswahlliste'
+              'Eigene Artikel sind immer in der Personen-Auswahlliste'
             );
           } else {
             renderClientChip(isItemInClientSelection(state, catalogItem, client.id));
@@ -3794,13 +3885,16 @@ export function createUI(actions) {
     learnedCategories,
     pickTarget = null,
     catalogScope = 'all',
+    state = lastRenderedState,
   }) {
+    const complexity = getUiComplexityState(state);
+    const { isSimpleMode, hasMultiplePersons } = complexity;
     const isNew = mode === 'new';
     const isBaseOrOverride = !isNew && Boolean(item?.baseId);
     const title = isNew
-      ? 'Neuer Katalog-Artikel'
+      ? 'Neuer Artikel'
       : isBaseOrOverride
-        ? 'Katalog-Artikel bearbeiten'
+        ? 'Artikel bearbeiten'
         : `Artikel von „${activeClient.name}“`;
 
     openSheet(
@@ -3808,7 +3902,13 @@ export function createUI(actions) {
       (body, close) => {
         const form = el('form', 'sheet-sticky-form');
 
-        let scope = isNew ? 'base' : isBaseOrOverride ? 'override' : 'client';
+        let scope = isNew
+          ? 'base'
+          : isBaseOrOverride
+            ? hasMultiplePersons
+              ? 'override'
+              : 'base'
+            : 'client';
         let manualCategorySelected = !isNew;
         let deleteArmed = false;
 
@@ -3900,26 +4000,26 @@ export function createUI(actions) {
           }
         });
 
-        // Speicherort / Geltungsbereich
+        // Speicherort / Gilt für (nur bei mehreren Personen sichtbar, v23)
         let scopeField = null;
         let baseHint = null;
         let triggerSyncScope = null;
         let deleteBtn = null;
 
-        if (isNew || isBaseOrOverride) {
+        if (hasMultiplePersons && (isNew || isBaseOrOverride)) {
           scopeField = el('div', 'form-field');
           scopeField.appendChild(
-            el('span', 'form-label', isNew ? 'Speicherort' : 'Geltungsbereich')
+            el('span', 'form-label', isNew ? 'Speicherort' : 'Gilt für')
           );
           const seg = el('div', 'segmented');
           const opts = isNew
             ? [
-                { id: 'base', label: 'Grundkatalog (alle)' },
+                { id: 'base', label: 'Alle Personen' },
                 { id: 'client', label: `Nur ${activeClient.name}` },
               ]
             : [
-                { id: 'override', label: `Nur ${activeClient.name} (Override)` },
-                { id: 'base', label: 'Grundkatalog (alle)' },
+                { id: 'override', label: `Individuell für ${activeClient.name}` },
+                { id: 'base', label: 'Alle Personen' },
               ];
           const segBtns = [];
           const syncScope = () => {
@@ -3937,15 +4037,15 @@ export function createUI(actions) {
                   item.baseItem.unit || ''
                 );
                 baseHint.textContent =
-                  'Änderungen gelten für alle Klienten ohne eigenen Override.';
+                  'Änderungen gelten für alle Personen ohne individuelle Angabe.';
               } else {
                 nameInput.value = item.name;
                 noteInput.value = item.note || '';
                 catSelect.value = item.category;
                 qtyUnitEditor.setValues(item.defaultQty || 1, item.unit || '');
                 baseHint.textContent = item.baseItem.note
-                  ? `Basis-Notiz: „${item.baseItem.note}“ — Änderungen hier überschreiben sie nur für ${activeClient.name}.`
-                  : `Überschreibt den Basisartikel nur für ${activeClient.name}.`;
+                  ? `Basis-Notiz: „${item.baseItem.note}“ — Änderungen hier gelten nur für ${activeClient.name}.`
+                  : `Gilt als individuelle Angabe nur für ${activeClient.name}.`;
               }
               syncCategoryBar();
               if (deleteBtn) {
@@ -3970,7 +4070,7 @@ export function createUI(actions) {
           triggerSyncScope = syncScope;
         }
 
-        // Im Bearbeiten-Modus steht der Geltungsbereich oben; im Neu-Modus im Akkordeon
+        // Im Bearbeiten-Modus steht „Gilt für“ oben; im Neu-Modus im Akkordeon
         if (isBaseOrOverride && scopeField) {
           form.appendChild(scopeField);
         }
@@ -3980,25 +4080,28 @@ export function createUI(actions) {
         let alsoAddToSelectionCheck = null;
         let alsoAddToListCheck = null;
         if (isNew) {
-          const selLabel = el('label', 'checkbox-row is-compact');
-          alsoAddToSelectionCheck = document.createElement('input');
-          alsoAddToSelectionCheck.type = 'checkbox';
-          alsoAddToSelectionCheck.checked = true;
-          const selectionTargetText =
-            pickTarget === 'client'
-              ? `In Auswahlliste „${activeClient.name}“ aufnehmen`
-              : activeShop && activeShop.id !== DEFAULT_SHOP_ID
-                ? `In Auswahlliste „${activeShop.name}“ aufnehmen`
-                : `In Auswahlliste „${activeClient.name}“ aufnehmen`;
-          selLabel.append(alsoAddToSelectionCheck, el('span', '', selectionTargetText));
-          form.appendChild(selLabel);
+          if (!isSimpleMode) {
+            const selLabel = el('label', 'checkbox-row is-compact');
+            alsoAddToSelectionCheck = document.createElement('input');
+            alsoAddToSelectionCheck.type = 'checkbox';
+            alsoAddToSelectionCheck.checked = true;
+            const selectionTargetText =
+              pickTarget === 'client'
+                ? `In Auswahlliste „${activeClient.name}“ aufnehmen`
+                : activeShop && activeShop.id !== DEFAULT_SHOP_ID
+                  ? `In Auswahlliste „${activeShop.name}“ aufnehmen`
+                  : `In Auswahlliste „${activeClient.name}“ aufnehmen`;
+            selLabel.append(alsoAddToSelectionCheck, el('span', '', selectionTargetText));
+            form.appendChild(selLabel);
+          }
 
           const addLabel = el('label', 'checkbox-row is-compact');
           alsoAddToListCheck = document.createElement('input');
           alsoAddToListCheck.type = 'checkbox';
           alsoAddToListCheck.checked = true;
-          const targetLabel =
-            activeShop && activeShop.id !== DEFAULT_SHOP_ID
+          const targetLabel = isSimpleMode
+            ? 'Direkt auf Einkaufsliste legen'
+            : activeShop && activeShop.id !== DEFAULT_SHOP_ID
               ? `Direkt auf Liste „${activeShop.name}“ (${activeClient.name}) legen`
               : `Direkt auf Einkaufsliste von „${activeClient.name}“ legen`;
           addLabel.append(alsoAddToListCheck, el('span', '', targetLabel));
@@ -4040,7 +4143,7 @@ export function createUI(actions) {
             const resetBtn = el(
               'button',
               'btn btn-secondary btn-block',
-              `Klienten-Override für „${activeClient.name}“ zurücksetzen`
+              `Individuelle Angabe für „${activeClient.name}“ zurücksetzen`
             );
             resetBtn.type = 'button';
             resetBtn.addEventListener('click', () => {
@@ -4098,12 +4201,12 @@ export function createUI(actions) {
           });
           dangerZone.appendChild(deleteBtn);
 
-          if (catalogScope === 'all') {
+          if (catalogScope === 'all' && !isSimpleMode) {
             dangerZone.appendChild(
               el(
                 'span',
                 'form-hint',
-                'Löscht diesen Artikel endgültig aus dem Gesamtkatalog für alle Klienten.'
+                'Löscht diesen Artikel endgültig aus dem Gesamtkatalog für alle Personen.'
               )
             );
           }
@@ -4380,7 +4483,7 @@ export function createUI(actions) {
 
       const grid = el('div', 'backup-summary-grid');
       const cards = [
-        { val: summary.clientCount, label: summary.clientCount === 1 ? 'Klient' : 'Klienten' },
+        { val: summary.clientCount, label: summary.clientCount === 1 ? 'Person' : 'Personen' },
         { val: summary.totalCatalogCount, label: 'Katalogartikel' },
         { val: summary.openItemsCount, label: 'Offene Posten' },
       ];
@@ -4400,7 +4503,7 @@ export function createUI(actions) {
         el(
           'span',
           '',
-          'Der aktuelle lokale Datenstand (Klienten, Geschäfte, Kataloge und Listen) wird durch das Backup ersetzt. Lokale Zettel-Fotos verbleibender Klienten bleiben erhalten.'
+          'Der aktuelle lokale Datenstand (Personen, Geschäfte, Kataloge und Listen) wird durch das Backup ersetzt. Lokale Zettel-Fotos verbleibender Personen bleiben erhalten.'
         )
       );
       body.appendChild(warnCard);
@@ -4599,7 +4702,7 @@ export function createUI(actions) {
         {
           id: 'seed',
           title: 'Grundkatalog auf Standard zurücksetzen',
-          desc: 'Stellt Standard-Artikel wieder her; Klienten & Einkaufslisten bleiben',
+          desc: 'Stellt Standard-Artikel wieder her; Personen & Einkaufslisten bleiben',
           danger: false,
           disabled: false,
           run: () => actions.onResetBaseCatalogToDefault(),
@@ -4615,7 +4718,7 @@ export function createUI(actions) {
         {
           id: 'factory',
           title: 'Alle App-Daten löschen (Werkseinstellungen)',
-          desc: 'Löscht alle Klienten, Listen, Auswahllisten & Foto-Zettel unwiderruflich',
+          desc: 'Löscht alle Personen, Listen, Auswahllisten & Foto-Zettel unwiderruflich',
           danger: true,
           disabled: false,
           run: () => actions.onFactoryResetApp(),
@@ -4665,28 +4768,24 @@ export function createUI(actions) {
   function openQuickHelpSheet() {
     const tips = [
       {
-        title: 'Wischen nach rechts (Einkaufsliste)',
-        desc: 'Artikel als erledigt abhaken oder wieder auf offen setzen.',
+        title: 'Schnelleingabe & Mehrfacheingabe',
+        desc: 'Z. B. „2x Milch, Brot, 250 g Äpfel“ oder „1,5 l Milch (laktosefrei)“ eintippen — Kommas trennen mehrere Artikel, Dezimalkommas bleiben geschützt.',
       },
       {
-        title: 'Wischen nach links',
-        desc: 'In der Einkaufsliste als „Ausverkauft“ markieren; in einer Geschäfts- oder Klienten-Auswahlliste nur dort entfernen (Gesamtkatalog bleibt).',
+        title: 'Wischen nach rechts & links',
+        desc: 'Rechts wischen hakt ab (oder öffnet wieder); links wischen markiert in der Einkaufsliste als „Ausverkauft“ bzw. entfernt in einer Geschäfts-/Personen-Auswahlliste nur dort.',
       },
       {
-        title: 'Gedrückt halten auf Chips',
-        desc: 'Geschäfts-Chips sortieren sich in der Einkaufsliste automatisch nach offenen Einträgen; feste Reihenfolge in der Auswahlliste sowie Kategorie-Chips per Long-Press änderbar.',
+        title: 'Geschäfts-Chips & Sortieren',
+        desc: 'Geschäfts-Chips sortieren sich beim Öffnen der Einkaufsliste automatisch nach offenen Einträgen und bleiben beim Abhaken ruhig stehen; feste Reihenfolge in der Auswahlliste per Long-Press änderbar.',
       },
       {
-        title: '⋮⋮-Griff ziehen',
-        desc: 'Laufweg pro Geschäft sowie Klienten- und Geschäfts-Reihenfolge vertikal sortieren.',
+        title: '⋮⋮-Griff & Geschäft wechseln',
+        desc: 'Laufweg pro Geschäft sowie Personen und Geschäfte per Griff sortieren; versehentlich im falschen Geschäft eingetragene Artikel im Artikel-Detail direkt verschieben.',
       },
       {
         title: 'Foto-Zettel abstreichen',
         desc: 'Im Modus „Durchstreichen“ tippen für eine rote Linie, mittig verschieben, an den Enden die Länge anpassen, kurz antippen zum Entfernen.',
-      },
-      {
-        title: 'Schnelleingabe mit Mengen & Notizen',
-        desc: 'Z. B. „250 g Faschiertes“ oder „2x Milch (laktosefrei)“ eintippen — der Grundkatalog bleibt sauber.',
       },
     ];
 
@@ -4719,7 +4818,7 @@ export function createUI(actions) {
       manageField.appendChild(el('span', 'form-label', 'Verwalten'));
 
       const manageRow = el('div', 'sheet-actions-row is-3col');
-      const manageClientsBtn = el('button', 'btn btn-secondary', 'Klienten');
+      const manageClientsBtn = el('button', 'btn btn-secondary', 'Personen');
       manageClientsBtn.type = 'button';
       manageClientsBtn.addEventListener('click', () => {
         openClientsSheet(state, viewState);
@@ -4782,6 +4881,24 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
+      if (viewState.wakeLockSupported) {
+        let wakeEnabled = state.settings?.wakeLockEnabled !== false;
+        const wakeRow = el('button', 'menu-toggle-row');
+        wakeRow.type = 'button';
+        wakeRow.setAttribute('aria-pressed', String(wakeEnabled));
+        const wakeSwitch = el('span', wakeEnabled ? 'toggle-switch is-on' : 'toggle-switch');
+        wakeSwitch.setAttribute('aria-hidden', 'true');
+        wakeSwitch.appendChild(el('span', 'toggle-switch-knob'));
+        wakeRow.append(el('span', 'menu-toggle-label', 'Display wach halten'), wakeSwitch);
+        wakeRow.addEventListener('click', () => {
+          actions.onToggleWakeLock?.();
+          wakeEnabled = !wakeEnabled;
+          wakeRow.setAttribute('aria-pressed', String(wakeEnabled));
+          wakeSwitch.classList.toggle('is-on', wakeEnabled);
+        });
+        body.appendChild(wakeRow);
+      }
+
       const footerActionsRow = el('div', 'sheet-actions-row menu-footer-actions');
       const helpTriggerBtn = el(
         'button',
@@ -4806,7 +4923,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v22)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v23)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4814,8 +4931,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v22`
-          : `Speicher: ${persistLabel} · v22`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v23`
+          : `Speicher: ${persistLabel} · v23`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -4826,15 +4943,18 @@ export function createUI(actions) {
     lastRenderedState = state;
     lastRenderedViewState = viewState;
     renderChrome(state, viewState);
-    if (viewState.activeTab === 'home') {
+    const { isSimpleMode } = getUiComplexityState(state);
+    if (!isSimpleMode && viewState.activeTab === 'home') {
       dom.suggestionsPopover.hidden = true;
       dom.suggestionsPopover.replaceChildren();
       renderHomeView(state, viewState);
       return;
     }
-    renderShopBar(state, viewState);
+    if (!isSimpleMode) {
+      renderShopBar(state, viewState);
+    }
     renderSuggestions(state, viewState);
-    if (viewState.activeTab === 'list') {
+    if (viewState.activeTab === 'list' || (isSimpleMode && viewState.activeTab === 'home')) {
       renderShoppingList(state);
     } else {
       renderCatalogView(state, viewState);

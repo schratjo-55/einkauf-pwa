@@ -17,12 +17,14 @@
 <body>
   <div class="app-shell">
     <header class="app-header">
+      <span id="header-simple-title" class="header-simple-title" hidden>Einkaufsliste</span>
+
       <button
         type="button"
         id="client-switcher-btn"
         class="client-switcher"
         aria-haspopup="dialog"
-        aria-label="Klienten wechseln"
+        aria-label="Person wechseln"
       >
         <span id="header-client-dot" class="client-dot" aria-hidden="true"></span>
         <span id="header-client-name" class="client-switcher-name">Privat</span>
@@ -39,9 +41,9 @@
           aria-haspopup="menu"
           aria-expanded="false"
           aria-controls="home-client-filter-menu"
-          aria-label="Klienten filtern"
+          aria-label="Personen filtern"
         >
-          <span id="home-client-filter-label" class="client-switcher-name">Alle Klienten</span>
+          <span id="home-client-filter-label" class="client-switcher-name">Alle Personen</span>
           <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -50,27 +52,12 @@
           id="home-client-filter-menu"
           class="home-filter-menu"
           role="menu"
-          aria-label="Klienten anzeigen"
+          aria-label="Personen anzeigen"
           hidden
         ></div>
       </div>
 
       <div class="header-actions">
-        <button
-          type="button"
-          id="wake-lock-btn"
-          class="icon-btn wake-lock-btn"
-          aria-label="Bildschirm wach halten"
-          aria-pressed="false"
-          title="Display wach halten"
-          hidden
-        >
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="2"/>
-            <path d="M12 2.5v2.2M12 19.3v2.2M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2.5 12h2.2M19.3 12h2.2M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-          </svg>
-        </button>
-
         <button
           type="button"
           id="menu-btn"
@@ -99,7 +86,10 @@
 
       <form id="quick-input-form" class="input-bar" autocomplete="off">
         <div class="input-field-wrap">
-          <svg class="icon icon-sm input-leading-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <svg id="input-icon-add" class="icon icon-sm input-leading-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+          <svg id="input-icon-search" class="icon icon-sm input-leading-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
             <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/>
             <path d="M20 20l-3.5-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           </svg>
@@ -164,7 +154,7 @@
         </button>
       </form>
 
-      <nav class="bottom-tabs" aria-label="Hauptnavigation">
+      <nav id="bottom-tabs" class="bottom-tabs" aria-label="Hauptnavigation">
         <button
           type="button"
           id="tab-home"

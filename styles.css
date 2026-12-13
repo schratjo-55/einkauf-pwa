@@ -132,6 +132,17 @@ select:focus-visible {
   z-index: 15;
 }
 
+.header-simple-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  padding-left: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .client-switcher {
   display: inline-flex;
   align-items: center;
@@ -199,12 +210,6 @@ select:focus-visible {
 .icon-btn:active {
   background-color: var(--bg-surface);
   color: var(--text-primary);
-}
-
-.wake-lock-btn.is-active {
-  color: var(--accent-primary);
-  background-color: var(--accent-primary-tint);
-  border: 1px solid rgba(52, 211, 153, 0.42);
 }
 
 /* --- Shop Bar (Geschäfts-Listen unter dem Header) --- */
@@ -1316,6 +1321,12 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+.suggestion-draft-tag {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
 .input-bar {
   position: relative;
   flex: 0 0 auto;
@@ -1488,6 +1499,10 @@ select:focus-visible {
   background-color: var(--bg-base);
   border-top: 1px solid var(--border-subtle);
   padding-bottom: 0;
+}
+
+.bottom-tabs.is-two-tabs {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .tab-btn {
@@ -3467,6 +3482,60 @@ select:focus-visible {
 .home-add-client-btn {
   min-height: 44px;
   color: var(--text-secondary);
+}
+
+/* --- Kompakter Toggle im ⋮-Menü (Display wach halten, v23) --- */
+
+.menu-toggle-row {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.menu-toggle-row:active {
+  background-color: var(--bg-hover);
+}
+
+.toggle-switch {
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.toggle-switch.is-on {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.toggle-switch-knob {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: var(--text-secondary);
+  transform: translateX(0);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.toggle-switch.is-on .toggle-switch-knob {
+  background-color: #0b1410;
+  transform: translateX(16px);
 }
 
 /* --- iOS Safari Standalone & Tastatur-Isolation (ohne Einfluss auf Android Chrome) --- */

@@ -13,7 +13,7 @@ import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import { normalizeItemName } from './categories.js';
 
 const viewState = {
-  activeTab: 'home', // 'home' | 'list' | 'catalog'
+  activeTab: 'list', // 'home' | 'list' | 'catalog' (beim Start über resolveInitialTab ermittelt)
   searchQuery: '',
   catalogCategory: 'all',
   catalogScope: 'all', // 'shop' | 'client' | 'all'
@@ -21,6 +21,7 @@ const viewState = {
   selectionPickTarget: null, // 'shop' | 'client' | null
   suggestionsOpen: false,
   photoCountsByKey: {},
+  frozenShopOrder: null, // Eingefrorene Geschäfts-Chip-Reihenfolge im Tab list (v23)
   wakeLockSupported: false,
 };
 
@@ -68,10 +69,39 @@ function syncCatalogScopeFallback() {
   );
 }
 
+function refreshFrozenShopOrder(forState = store.getState()) {
+  if (!forState) {
+    viewState.frozenShopOrder = null;
+    return;
+  }
+  const client =
+    forState.clients?.find((c) => c.id === forState.activeClientId) || forState.clients?.[0];
+  if (!client || !Array.isArray(client.shops)) {
+    viewState.frozenShopOrder = null;
+    return;
+  }
+  const badgeCountByShopId = {};
+  for (const shop of client.shops) {
+    badgeCountByShopId[shop.id] = store.computeShopBadgeCount(
+      forState,
+      client.id,
+      shop.id,
+      viewState.photoCountsByKey
+    );
+  }
+  viewState.frozenShopOrder = store
+    .getOrderedShopsForBar(client.shops, badgeCountByShopId, 'list')
+    .map((s) => s.id);
+}
+
 function renderApp() {
   cancelCatalogSearchDebounce();
   const state = store.getState();
   if (!state || !ui) return;
+  if (store.getUiComplexityState(state).isSimpleMode && viewState.activeTab === 'home') {
+    viewState.activeTab = 'list';
+    ui.closeHomeFilter?.();
+  }
   ui.render(state, viewState);
 }
 
@@ -98,14 +128,20 @@ function handleAddResultFeedback(result) {
 
 const actions = {
   onSwitchTab(tab) {
-    if (viewState.activeTab === tab) return;
-    if (tab !== 'home') {
+    const state = store.getState();
+    const targetTab =
+      tab === 'home' && store.getUiComplexityState(state).isSimpleMode ? 'list' : tab;
+    if (viewState.activeTab === targetTab) return;
+    if (targetTab !== 'home') {
       ui?.closeHomeFilter?.();
     }
     cancelCatalogSearchDebounce();
     resetSelectionPickMode();
-    viewState.activeTab = tab;
+    viewState.activeTab = targetTab;
     viewState.suggestionsOpen = false;
+    if (targetTab === 'list') {
+      refreshFrozenShopOrder();
+    }
     renderApp();
   },
 
@@ -131,20 +167,7 @@ const actions = {
     syncCatalogScopeFallback();
     viewState.activeTab = 'list';
     viewState.suggestionsOpen = false;
-    renderApp();
-  },
-
-  onAddFromCatalogForActiveShop() {
-    ui?.closeHomeFilter?.();
-    cancelCatalogSearchDebounce();
-    resetSelectionPickMode();
-    const state = store.getState();
-    const activeShop = state ? store.getActiveShop(state.activeClientId) : null;
-    viewState.catalogScope = store.resolveCatalogTargetScopeForShop(activeShop?.id);
-    viewState.catalogCategory = 'all';
-    viewState.searchQuery = '';
-    viewState.suggestionsOpen = false;
-    viewState.activeTab = 'catalog';
+    refreshFrozenShopOrder();
     renderApp();
   },
 
@@ -206,30 +229,46 @@ const actions = {
       return;
     }
 
-    // Tab Einkaufsliste: Mengen/Einheiten/Notizen parsen, nur über sauberen Namen im Katalog matchen/lernen
-    const payload = store.resolveQuickSubmitPayload(query, store.getMergedCatalog());
-    if (!payload) return;
+    // Tab Einkaufsliste: Komma-/Semikolon-Mehrfacheingabe mit Dezimalkomma-Schutz (v23)
+    const parts = store.splitQuickInputEntries(query);
+    if (parts.length === 0) return;
 
-    const res = store.addListItem(payload);
+    if (parts.length === 1) {
+      const payload = store.resolveQuickSubmitPayload(parts[0], store.getMergedCatalog());
+      if (!payload) return;
+      const res = store.addListItem(payload);
+      refreshFrozenShopOrder();
+      viewState.searchQuery = '';
+      viewState.suggestionsOpen = false;
+      renderApp();
+      handleAddResultFeedback(res);
+      return;
+    }
 
+    let addedCount = 0;
+    for (const part of parts) {
+      const payload = store.resolveQuickSubmitPayload(part, store.getMergedCatalog());
+      if (!payload) continue;
+      const res = store.addListItem(payload);
+      if (res) addedCount += 1;
+    }
+    refreshFrozenShopOrder();
     viewState.searchQuery = '';
     viewState.suggestionsOpen = false;
     renderApp();
-    handleAddResultFeedback(res);
+    if (addedCount > 0) {
+      ui.showSnackbar(
+        addedCount === 1 ? '1 Artikel hinzugefügt' : `${addedCount} Artikel hinzugefügt`,
+        { durationMs: 2400 }
+      );
+    }
   },
 
-  onSelectCatalogSuggestion(catalogItem) {
-    const res = store.addListItem({
-      name: catalogItem.name,
-      qty: catalogItem.defaultQty || 1,
-      unit: catalogItem.unit || '',
-      note: catalogItem.note,
-      category: catalogItem.category,
-      catalogRef: {
-        baseId: catalogItem.baseId,
-        clientItemId: catalogItem.clientItemId,
-      },
-    });
+  onSelectCatalogSuggestion(catalogItem, draft = null) {
+    const payload = store.applyDraftToCatalogSuggestion(catalogItem, draft);
+    if (!payload) return;
+    const res = store.addListItem(payload);
+    refreshFrozenShopOrder();
     viewState.searchQuery = '';
     viewState.suggestionsOpen = false;
     renderApp();
@@ -239,6 +278,7 @@ const actions = {
   onToggleCatalogItem(catalogItem) {
     const res = store.toggleCatalogItemInShop(catalogItem);
     if (!res) return;
+    refreshFrozenShopOrder();
     if (res.action === 'removed') {
       ui.showSnackbar(`„${res.removed.name}“ von Liste entfernt`, {
         undoLabel: 'Rückgängig',
@@ -296,7 +336,7 @@ const actions = {
     if (!viewState.selectionPickMode || !target) return;
     const res = store.toggleSelectionPickItem(catalogItem, target);
     if (res?.immutableClientOnly) {
-      const clientName = store.getActiveClient()?.name || 'Klient';
+      const clientName = store.getActiveClient()?.name || 'Person';
       ui.showSnackbar(`Eigene Artikel sind immer in „${clientName}“ enthalten`, {
         durationMs: 2200,
       });
@@ -363,6 +403,7 @@ const actions = {
     if (res?.shop) {
       resetSelectionPickMode();
       syncCatalogScopeFallback();
+      refreshFrozenShopOrder();
       renderApp();
       ui.showSnackbar(`Geschäft „${res.shop.name}“ aktiv`, { durationMs: 2000 });
     }
@@ -377,6 +418,7 @@ const actions = {
     if (deleted) {
       resetSelectionPickMode();
       syncCatalogScopeFallback();
+      refreshFrozenShopOrder();
       syncPhotoCounts();
       ui.showSnackbar('Geschäft gelöscht', { durationMs: 2200 });
     }
@@ -387,7 +429,7 @@ const actions = {
   },
 
   onOpenItemDetail(item) {
-    ui.openItemDetailSheet(item, store.getActiveClient());
+    ui.openItemDetailSheet(item, store.getActiveClient(), store.getState());
   },
 
   onSaveListItem(item, updated) {
@@ -407,7 +449,33 @@ const actions = {
         unit: updated.unit,
         note: updated.note,
       });
-      ui.showSnackbar('Artikel & Klienten-Override gespeichert', { durationMs: 2500 });
+    }
+
+    const currentShopId = item.shopId || store.DEFAULT_SHOP_ID;
+    if (updated.shopId && updated.shopId !== currentShopId) {
+      const moveRes = store.moveShoppingItemToShop(
+        store.getState().activeClientId,
+        item.id,
+        updated.shopId
+      );
+      if (moveRes?.moved) {
+        refreshFrozenShopOrder();
+        renderApp();
+        ui.showSnackbar(`Nach „${moveRes.targetShopName}“ verschoben`, {
+          undoLabel: 'Rückgängig',
+          durationMs: 4500,
+          onUndo: () => {
+            store.restoreCatalogSnapshot(moveRes.snapshot);
+            refreshFrozenShopOrder();
+            renderApp();
+          },
+        });
+        return;
+      }
+    }
+
+    if (updated.saveAsClientOverride && item.catalogRef?.baseId) {
+      ui.showSnackbar('Artikel & individuelle Angabe gespeichert', { durationMs: 2500 });
     } else if (res?.categoryLearned) {
       ui.showSnackbar(`Kategorie für „${updated.name}“ gemerkt`, { durationMs: 2500 });
     }
@@ -436,7 +504,12 @@ const actions = {
   onClearShoppingList() {
     const result = store.clearShoppingList();
     if (!result) return;
-    result.previousPhotosPromise?.then(() => syncPhotoCounts());
+    refreshFrozenShopOrder();
+    result.previousPhotosPromise?.then(async () => {
+      await syncPhotoCounts();
+      refreshFrozenShopOrder();
+      renderApp();
+    });
     ui.showSnackbar('Einkaufsliste geleert', {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
@@ -449,6 +522,8 @@ const actions = {
           }
         }
         await syncPhotoCounts();
+        refreshFrozenShopOrder();
+        renderApp();
       },
     });
   },
@@ -463,6 +538,7 @@ const actions = {
 
   onReorderShops(clientId, orderedShopIds) {
     store.reorderShops(clientId, orderedShopIds);
+    refreshFrozenShopOrder();
   },
 
   onReorderCategories(orderedCategoryIds) {
@@ -492,6 +568,7 @@ const actions = {
     resetSelectionPickMode();
     store.setActiveClient(clientId);
     syncCatalogScopeFallback();
+    refreshFrozenShopOrder();
     viewState.suggestionsOpen = false;
     renderApp();
   },
@@ -500,8 +577,9 @@ const actions = {
     resetSelectionPickMode();
     store.addClient({ name, color, switchTo: true });
     syncCatalogScopeFallback();
+    refreshFrozenShopOrder();
     renderApp();
-    ui.showSnackbar(`Klient „${name}“ angelegt`, { durationMs: 2400 });
+    ui.showSnackbar(`Person „${name}“ angelegt`, { durationMs: 2400 });
   },
 
   onUpdateClient(clientId, { name, color }) {
@@ -513,8 +591,9 @@ const actions = {
     if (deleted) {
       resetSelectionPickMode();
       syncCatalogScopeFallback();
+      refreshFrozenShopOrder();
       syncPhotoCounts();
-      ui.showSnackbar('Klient gelöscht', { durationMs: 2400 });
+      ui.showSnackbar('Person gelöscht', { durationMs: 2400 });
     }
   },
 
@@ -527,6 +606,7 @@ const actions = {
       activeShop: store.getActiveShop(),
       learnedCategories: store.getState().learnedCategories,
       pickTarget: viewState.selectionPickMode ? viewState.selectionPickTarget : null,
+      state: store.getState(),
     });
   },
 
@@ -538,6 +618,7 @@ const actions = {
       activeShop: store.getActiveShop(),
       learnedCategories: store.getState().learnedCategories,
       catalogScope,
+      state: store.getState(),
     });
   },
 
@@ -620,6 +701,7 @@ const actions = {
           category: payload.category,
           catalogRef,
         });
+        refreshFrozenShopOrder();
       }
       viewState.searchQuery = '';
       renderApp();
@@ -635,7 +717,7 @@ const actions = {
         unit: payload.unit,
         note: payload.note,
       });
-      ui.showSnackbar('Klienten-Override gespeichert', { durationMs: 2200 });
+      ui.showSnackbar('Individuelle Angabe gespeichert', { durationMs: 2200 });
     } else if (payload.scope === 'base' && payload.item?.baseId) {
       store.updateBaseItem(payload.item.baseId, {
         name: payload.name,
@@ -655,13 +737,13 @@ const actions = {
         note: payload.note,
         learn: payload.learn,
       });
-      ui.showSnackbar('Klienten-Artikel aktualisiert', { durationMs: 2200 });
+      ui.showSnackbar('Eigener Artikel aktualisiert', { durationMs: 2200 });
     }
   },
 
   onResetClientOverride(baseId) {
     store.resetClientOverride(store.getState().activeClientId, baseId);
-    ui.showSnackbar('Klienten-Override zurückgesetzt', { durationMs: 2200 });
+    ui.showSnackbar('Individuelle Angabe zurückgesetzt', { durationMs: 2200 });
   },
 
   onDeleteBaseItem(baseId) {
@@ -753,12 +835,14 @@ const actions = {
     try {
       await store.factoryResetApp();
       resetSelectionPickMode();
-      viewState.activeTab = 'list';
+      viewState.activeTab = store.resolveInitialTab(store.getState());
       viewState.searchQuery = '';
       viewState.catalogCategory = 'all';
       viewState.suggestionsOpen = false;
       syncCatalogScopeFallback();
       await syncPhotoCounts();
+      refreshFrozenShopOrder();
+      renderApp();
       ui.showSnackbar('App auf Werkseinstellungen zurückgesetzt', { durationMs: 3200 });
     } catch (err) {
       console.error('Werkseinstellungen fehlgeschlagen:', err);
@@ -796,10 +880,13 @@ const actions = {
     try {
       await store.applyImportedState(validatedState);
       resetSelectionPickMode();
+      viewState.activeTab = store.resolveInitialTab(store.getState());
       syncCatalogScopeFallback();
       viewState.searchQuery = '';
       viewState.suggestionsOpen = false;
       await syncPhotoCounts();
+      refreshFrozenShopOrder();
+      renderApp();
       ui.showSnackbar('Backup erfolgreich importiert', { durationMs: 2800 });
     } catch (err) {
       console.error('Backup-Import fehlgeschlagen:', err);
@@ -815,6 +902,8 @@ const actions = {
       });
       return;
     }
+    refreshFrozenShopOrder();
+    renderApp();
     const label =
       res.importedCount === 1
         ? '1 Artikel importiert'
@@ -826,6 +915,8 @@ const actions = {
       onUndo: () => {
         if (res.snapshot) {
           store.restoreCatalogSnapshot(res.snapshot);
+          refreshFrozenShopOrder();
+          renderApp();
         }
       },
     });
@@ -880,6 +971,8 @@ async function handlePhotoFileSelected(file) {
       height,
     });
     await syncPhotoCounts();
+    refreshFrozenShopOrder();
+    renderApp();
     const photos = await store.getScanPhotosForShop(client.id, shop.id);
     const title =
       shop.id === store.DEFAULT_SHOP_ID
@@ -1080,8 +1173,11 @@ async function bootstrap() {
   });
   try {
     await store.init();
+    viewState.activeTab = store.resolveInitialTab(store.getState());
     syncCatalogScopeFallback();
     await syncPhotoCounts();
+    refreshFrozenShopOrder();
+    renderApp();
     wakeLockController?.sync();
     if (wakeLockController?.supported) {
       document.addEventListener(

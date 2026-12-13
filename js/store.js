@@ -350,7 +350,7 @@ export function migrateState(loaded) {
 
     return {
       id: rawClient.id || createId('client'),
-      name: String(rawClient.name || 'Klient').trim() || 'Klient',
+      name: String(rawClient.name || 'Person').trim() || 'Person',
       color: rawClient.color || CLIENT_COLORS[idx % CLIENT_COLORS.length],
       shops,
       activeShopId,
@@ -1114,12 +1114,32 @@ export function computeShopBadgeCount(appState, clientId, shopId = DEFAULT_SHOP_
 export function getOrderedShopsForBar(
   shops,
   badgeCountByShopId = {},
-  activeTab = 'list'
+  activeTab = 'list',
+  frozenShopIds = null
 ) {
   if (!Array.isArray(shops)) return [];
   const copy = [...shops];
   if (activeTab !== 'list') {
     return copy;
+  }
+  if (Array.isArray(frozenShopIds) && frozenShopIds.length > 0) {
+    const byId = new Map();
+    for (const s of copy) {
+      if (s && s.id) byId.set(s.id, s);
+    }
+    const ordered = [];
+    const seen = new Set();
+    for (const id of frozenShopIds) {
+      if (seen.has(id) || !byId.has(id)) continue;
+      seen.add(id);
+      ordered.push(byId.get(id));
+    }
+    for (const s of copy) {
+      if (!s || !s.id || seen.has(s.id)) continue;
+      seen.add(s.id);
+      ordered.push(s);
+    }
+    return ordered;
   }
   const getCount = (shop) => {
     if (!shop || !shop.id) return 0;
@@ -1135,6 +1155,34 @@ export function getOrderedShopsForBar(
       return a.index - b.index;
     })
     .map((entry) => entry.shop);
+}
+
+/**
+ * Adaptives UI („Konzept A“, v23): Ermittelt die aktuelle Komplexität des Datenbestands.
+ * Bei 1 Person und 1 Geschäft greift isSimpleMode === true (flaches UI ohne Verwaltungs-Ballast).
+ */
+export function getUiComplexityState(appState = state) {
+  const clients = Array.isArray(appState?.clients) ? appState.clients : [];
+  const hasMultiplePersons = clients.length > 1;
+  const hasMultipleShopsGlobal = clients.some(
+    (c) => Array.isArray(c?.shops) && c.shops.length > 1
+  );
+  const activeClient =
+    clients.find((c) => c.id === appState?.activeClientId) || clients[0] || null;
+  const hasMultipleShopsActive = Boolean(
+    activeClient && Array.isArray(activeClient.shops) && activeClient.shops.length > 1
+  );
+  const isSimpleMode = !hasMultiplePersons && !hasMultipleShopsGlobal;
+  return {
+    hasMultiplePersons,
+    hasMultipleShopsGlobal,
+    hasMultipleShopsActive,
+    isSimpleMode,
+  };
+}
+
+export function resolveInitialTab(appState = state) {
+  return getUiComplexityState(appState).isSimpleMode ? 'list' : 'home';
 }
 
 /**
@@ -2603,6 +2651,37 @@ export function getUnusedBaseCatalogItems(appState = state) {
   );
 }
 
+/**
+ * Prüft, ob mindestens ein Artikel im Datenbestand aktiv in irgendeiner Auswahlliste
+ * oder Einkaufsliste verwendet wird (v23: Unterdrückung von „Ungenutzt (40)“ beim Erststart).
+ */
+export function hasAnyActiveCatalogUsage(appState = state) {
+  if (!appState) return false;
+  for (const client of appState.clients || []) {
+    if (Array.isArray(client?.selectionIds) && client.selectionIds.length > 0) {
+      return true;
+    }
+    for (const shop of client?.shops || []) {
+      if (Array.isArray(shop?.selectionIds) && shop.selectionIds.length > 0) {
+        return true;
+      }
+    }
+  }
+  for (const list of Object.values(appState.shoppingLists || {})) {
+    if (Array.isArray(list) && list.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function shouldShowUnusedCatalogFilter(appState = state) {
+  const unused = getUnusedBaseCatalogItems(appState);
+  if (unused.length === 0) return false;
+  const { hasMultiplePersons } = getUiComplexityState(appState);
+  return hasMultiplePersons || hasAnyActiveCatalogUsage(appState);
+}
+
 export function applyPurgeUnusedBaseCatalogItems(appState) {
   if (!appState) return { removedCount: 0, snapshot: null };
   const unused = getUnusedBaseCatalogItems(appState);
@@ -3679,6 +3758,165 @@ export function getCompleteShoppingButtonState({
   };
 }
 
+export function applyMoveShoppingItemToShop(appState, clientId, itemId, targetShopId) {
+  if (!appState || !clientId || !itemId || !targetShopId) return { moved: false };
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client || !Array.isArray(client.shops)) return { moved: false };
+  const targetShop = client.shops.find((s) => s.id === targetShopId);
+  if (!targetShop) return { moved: false };
+
+  const list = Array.isArray(appState.shoppingLists?.[clientId])
+    ? appState.shoppingLists[clientId]
+    : null;
+  if (!list) return { moved: false };
+
+  const itemIndex = list.findIndex((entry) => entry.id === itemId);
+  if (itemIndex === -1) return { moved: false };
+
+  const item = list[itemIndex];
+  const sourceShopId = item.shopId || DEFAULT_SHOP_ID;
+  if (sourceShopId === targetShopId) return { moved: false };
+
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    clients: cloneDeep(appState.clients || []),
+  };
+
+  const normItemName = normalizeItemName(item.name);
+  let catalogId = item.catalogRef?.baseId || item.catalogRef?.clientItemId || null;
+  if (!catalogId) {
+    const baseHit = (appState.baseCatalog || []).find(
+      (b) => normalizeItemName(b.name) === normItemName
+    );
+    if (baseHit) {
+      catalogId = baseHit.id;
+    } else {
+      const cliHit = (appState.clientCatalog || []).find(
+        (c) => c.clientId === clientId && !c.baseRefId && normalizeItemName(c.name) === normItemName
+      );
+      if (cliHit) catalogId = cliHit.id;
+    }
+  }
+
+  const matchesSameItem = (entry) => {
+    if (!entry) return false;
+    if (catalogId) {
+      if (entry.catalogRef?.baseId === catalogId) return true;
+      if (entry.catalogRef?.clientItemId === catalogId) return true;
+    }
+    return normalizeItemName(entry.name) === normItemName;
+  };
+
+  const dup = list.find(
+    (entry) =>
+      entry.id !== item.id &&
+      (entry.shopId || DEFAULT_SHOP_ID) === targetShopId &&
+      entry.status === 'open' &&
+      matchesSameItem(entry)
+  );
+
+  let merged = false;
+  let resultItem = item;
+  const now = Date.now();
+
+  if (dup) {
+    const dupUnit = normalizeUnit(dup.unit);
+    const itemUnit = normalizeUnit(item.unit);
+    if (dupUnit === itemUnit) {
+      dup.qty = sanitizeQty((dup.qty || 1) + (item.qty || 1), dupUnit);
+    } else if (!dupUnit && itemUnit) {
+      dup.unit = itemUnit;
+      dup.qty = sanitizeQty(item.qty || 1, itemUnit);
+    }
+    const cleanNote = String(item.note || '').trim();
+    if (cleanNote) {
+      const existingNote = String(dup.note || '').trim();
+      if (!existingNote) {
+        dup.note = cleanNote;
+      } else if (!existingNote.toLocaleLowerCase('de-AT').includes(cleanNote.toLocaleLowerCase('de-AT'))) {
+        dup.note = `${existingNote} · ${cleanNote}`;
+      }
+    }
+    dup.updatedAt = now;
+    list.splice(itemIndex, 1);
+    merged = true;
+    resultItem = dup;
+  } else {
+    item.shopId = targetShopId;
+    item.updatedAt = now;
+  }
+
+  // Ziel-Auswahlliste aktualisieren
+  if (catalogId) {
+    if (targetShopId !== DEFAULT_SHOP_ID) {
+      if (!Array.isArray(targetShop.selectionIds)) targetShop.selectionIds = [];
+      if (!targetShop.selectionIds.includes(catalogId)) {
+        targetShop.selectionIds.push(catalogId);
+      }
+    } else {
+      if (!Array.isArray(client.selectionIds)) client.selectionIds = [];
+      if (!client.selectionIds.includes(catalogId)) {
+        client.selectionIds.push(catalogId);
+      }
+    }
+  } else {
+    const ensured = ensureItemInSelection(appState, clientId, targetShopId, {
+      name: resultItem.name,
+      category: resultItem.category,
+      defaultQty: 1,
+      unit: '',
+      note: '',
+      catalogRef: resultItem.catalogRef,
+    });
+    if (ensured?.catalogId) {
+      catalogId = ensured.catalogId;
+    }
+  }
+
+  // Bisherige Geschäfts-Auswahlliste bereinigen, falls kein weiterer offener Eintrag dort bleibt
+  if (sourceShopId !== DEFAULT_SHOP_ID && catalogId) {
+    const sourceShop = client.shops.find((s) => s.id === sourceShopId);
+    const hasOtherOpenInSource = list.some(
+      (entry) =>
+        (entry.shopId || DEFAULT_SHOP_ID) === sourceShopId &&
+        entry.status === 'open' &&
+        matchesSameItem(entry)
+    );
+    if (sourceShop && Array.isArray(sourceShop.selectionIds) && !hasOtherOpenInSource) {
+      sourceShop.selectionIds = sourceShop.selectionIds.filter((id) => id !== catalogId);
+    }
+  }
+
+  return {
+    moved: true,
+    merged,
+    item: resultItem,
+    sourceShopId,
+    targetShopId,
+    targetShopName: targetShop.name,
+    snapshot,
+  };
+}
+
+export function moveShoppingItemToShop(
+  clientId,
+  itemId,
+  targetShopId
+) {
+  const res = applyMoveShoppingItemToShop(
+    state,
+    clientId || state?.activeClientId,
+    itemId,
+    targetShopId
+  );
+  if (res?.moved) {
+    commit();
+  }
+  return res;
+}
+
 export function getShoppingActionButtonState(items = [], photoCount = 0) {
   const list = Array.isArray(items) ? items : [];
   const photos = Math.max(0, Number(photoCount) || 0);
@@ -3714,36 +3952,20 @@ export function getShoppingActionButtonState(items = [], photoCount = 0) {
     };
   }
 
-  const meetsCompleteThreshold = total > 0 && doneOrHandled * 4 >= total * 3;
-  if (meetsCompleteThreshold || (total === 0 && photos > 0)) {
-    const isAllDone = total > 0 && openCount === 0;
-    const variant = isAllDone ? 'primary' : 'secondary';
-    const label = isAllDone
-      ? 'Einkauf fertig – Liste leeren'
-      : total > 0
-        ? `Einkauf abschließen (${doneOrHandled}/${total})`
-        : 'Einkauf abschließen';
-    return {
-      visible: true,
-      mode: 'complete',
-      variant,
-      label,
-      isAllDone,
-      total,
-      doneCount,
-      outOfStockCount,
-      doneOrHandled,
-      openCount,
-      progressRatio,
-    };
-  }
+  const isAllDone = total > 0 && openCount === 0;
+  const variant = isAllDone ? 'primary' : 'secondary';
+  const label = isAllDone
+    ? 'Einkauf fertig – Liste leeren'
+    : total > 0 && doneOrHandled > 0
+      ? `Einkauf abschließen (${doneOrHandled}/${total})`
+      : 'Einkauf abschließen';
 
   return {
     visible: true,
-    mode: 'add_from_catalog',
-    variant: 'secondary',
-    label: 'Aus Auswahlliste hinzufügen',
-    isAllDone: false,
+    mode: 'complete',
+    variant,
+    label,
+    isAllDone,
     total,
     doneCount,
     outOfStockCount,
@@ -3920,7 +4142,7 @@ export function parseAndValidateBackup(jsonText) {
   }
 
   if (!Array.isArray(rawData.clients) || rawData.clients.length === 0) {
-    return { ok: false, error: 'Backup enthält keine gültigen Klienten.' };
+    return { ok: false, error: 'Backup enthält keine gültigen Personen.' };
   }
 
   for (const client of rawData.clients) {
@@ -3932,7 +4154,7 @@ export function parseAndValidateBackup(jsonText) {
       typeof client.name !== 'string' ||
       !client.name.trim()
     ) {
-      return { ok: false, error: 'Mindestens ein Klient im Backup ist ungültig.' };
+      return { ok: false, error: 'Mindestens eine Person im Backup ist ungültig.' };
     }
   }
 
@@ -3956,7 +4178,7 @@ export function parseAndValidateBackup(jsonText) {
   }
   if (rawData.clientCatalog !== undefined) {
     if (!Array.isArray(rawData.clientCatalog)) {
-      return { ok: false, error: 'Klienten-Katalog im Backup ist beschädigt.' };
+      return { ok: false, error: 'Personen-Katalog im Backup ist beschädigt.' };
     }
     for (const entry of rawData.clientCatalog) {
       if (
@@ -3968,7 +4190,7 @@ export function parseAndValidateBackup(jsonText) {
         typeof entry.clientId !== 'string' ||
         !entry.clientId.trim()
       ) {
-        return { ok: false, error: 'Klienten-Katalog im Backup enthält ungültige Einträge.' };
+        return { ok: false, error: 'Personen-Katalog im Backup enthält ungültige Einträge.' };
       }
     }
   }
@@ -4200,6 +4422,105 @@ export function parseQuickInputLine(rawLine) {
   };
 }
 
+/**
+ * Trennt komma- oder semikolongetrennte Mehrfacheingaben in der Schnelleingabe (v23),
+ * schützt aber Dezimalkommas zwischen Ziffern (z. B. „1,5 l Milch, 0,5 kg Topfen, Brot“)
+ * sowie Kommas innerhalb von Klammer-Notizen (z. B. „Milch (bio, laktosefrei), Brot“).
+ */
+export function splitQuickInputEntries(rawText) {
+  if (typeof rawText !== 'string') return [];
+  const text = rawText.trim();
+  if (!text) return [];
+  const parts = [];
+  let current = '';
+  let parenDepth = 0;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '(') {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === ';' || ch === ',')) {
+      const prev = i > 0 ? text[i - 1] : '';
+      const next = i + 1 < text.length ? text[i + 1] : '';
+      const isDecimalComma = ch === ',' && /\d/.test(prev) && /\d/.test(next);
+      if (!isDecimalComma) {
+        const trimmed = current.trim();
+        if (trimmed) parts.push(trimmed);
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+/**
+ * Extrahiert aus einer laufenden Schnelleingabe den Suchbegriff ohne Mengen-/Einheitenpräfix
+ * (z. B. „2x Mil“ -> searchTerm „Mil“, qty 2; „250 g Topf“ -> searchTerm „Topf“, qty 250, unit „g“)
+ * bzw. erkennt Mehrfacheingaben (v23).
+ */
+export function extractQuickSearchDraft(rawQuery) {
+  const parts = splitQuickInputEntries(rawQuery);
+  if (parts.length === 0) return null;
+  if (parts.length > 1) {
+    return {
+      isMultiEntry: true,
+      entryCount: parts.length,
+      entries: parts,
+      searchTerm: '',
+      qty: 1,
+      unit: '',
+      note: '',
+      hasExplicitQty: false,
+      hasExplicitUnit: false,
+      hasExplicitNote: false,
+    };
+  }
+  const parsed = parseQuickInputLine(parts[0]);
+  return {
+    isMultiEntry: false,
+    entryCount: 1,
+    entries: parts,
+    searchTerm: parsed?.name || parts[0],
+    qty: parsed?.qty ?? 1,
+    unit: parsed?.unit ?? '',
+    note: parsed?.note ?? '',
+    hasExplicitQty: Boolean(parsed?.hasExplicitQty),
+    hasExplicitUnit: Boolean(parsed?.hasExplicitUnit),
+    hasExplicitNote: Boolean(parsed?.hasExplicitNote),
+  };
+}
+
+/**
+ * Verbindet einen ausgewählten Katalog-Vorschlag mit einer bereits eingetippten Menge/Einheit/Notiz (v23).
+ */
+export function applyDraftToCatalogSuggestion(catalogItem, draft = null) {
+  if (!catalogItem) return null;
+  return {
+    name: catalogItem.name,
+    qty: draft?.hasExplicitQty ? draft.qty : catalogItem.defaultQty || 1,
+    unit: draft?.hasExplicitUnit ? draft.unit : catalogItem.unit || '',
+    note: draft?.hasExplicitNote ? draft.note : catalogItem.note || '',
+    category: catalogItem.category,
+    catalogRef: {
+      baseId: catalogItem.baseId ?? null,
+      clientItemId: catalogItem.clientItemId ?? null,
+    },
+  };
+}
+
 export function resolveQuickSubmitPayload(rawValue, mergedCatalog = []) {
   const parsed = parseQuickInputLine(rawValue);
   if (!parsed) return null;
@@ -4329,7 +4650,7 @@ export function resolveBulkImportContext(appState = state, viewState = {}) {
     base_catalog: {
       id: 'base_catalog',
       shortLabel: 'Gesamtkatalog',
-      contextLabel: 'Ziel: Gesamtkatalog (alle Klienten)',
+      contextLabel: 'Ziel: Gesamtkatalog (alle Personen)',
       submitTarget: 'Gesamtkatalog',
       icon: 'grid',
     },
