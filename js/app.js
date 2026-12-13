@@ -134,13 +134,18 @@ const actions = {
     renderApp();
   },
 
-  onAddShopForClientFromHome(clientId) {
+  onAddFromCatalogForActiveShop() {
+    ui?.closeHomeFilter?.();
+    cancelCatalogSearchDebounce();
+    resetSelectionPickMode();
     const state = store.getState();
-    if (clientId && state && clientId !== state.activeClientId) {
-      store.setActiveClient(clientId);
-      syncCatalogScopeFallback();
-    }
-    ui.openShopsSheet(store.getState(), viewState);
+    const activeShop = state ? store.getActiveShop(state.activeClientId) : null;
+    viewState.catalogScope = store.resolveCatalogTargetScopeForShop(activeShop?.id);
+    viewState.catalogCategory = 'all';
+    viewState.searchQuery = '';
+    viewState.suggestionsOpen = false;
+    viewState.activeTab = 'catalog';
+    renderApp();
   },
 
   onOpenNewClientFromHome() {

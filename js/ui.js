@@ -27,7 +27,6 @@ import {
   getAlphabeticalClients,
   getCatalogItemId,
   getCatalogScopeCounts,
-  getCompleteShoppingButtonState,
   getIndirectShopNamesForItem,
   getListForShop,
   getOpenCountForShop,
@@ -35,6 +34,7 @@ import {
   getOrderedShopsForBar,
   getPhotoCountForShop,
   getPhotoCountFromMap,
+  getShoppingActionButtonState,
   getUnusedBaseCatalogItems,
   hasCustomShopCategoryOrder,
   isItemInActiveCuratedSelection,
@@ -2011,65 +2011,72 @@ export function createUI(actions) {
       dot.style.backgroundColor = card.client.color;
       titleLeft.append(dot, el('h2', 'home-client-name', card.client.name));
 
-      const statusBadge = el(
+      const statusText = el(
         'span',
-        card.totalOpenCount > 0 ? 'home-client-badge has-open' : 'home-client-badge is-done',
+        card.totalOpenCount > 0 ? 'home-client-status has-open' : 'home-client-status is-done',
         card.totalOpenCount > 0 ? `${card.totalOpenCount} offen` : 'Alles erledigt'
       );
-      header.append(titleLeft, statusBadge);
+      header.append(titleLeft, statusText);
       section.appendChild(header);
 
-      const grid = el('div', 'home-shop-grid');
-      for (const entry of card.shops) {
-        const tileClasses = ['home-shop-tile'];
-        tileClasses.push(entry.hasOpen ? 'has-open' : 'is-empty');
-        if (entry.isActive) tileClasses.push('is-current');
+      const openShops = card.shops.filter((entry) => entry.hasOpen);
+      const emptyShops = card.shops.filter((entry) => !entry.hasOpen);
 
-        const tile = el('button', tileClasses.join(' '));
-        tile.type = 'button';
-        tile.dataset.clientId = card.client.id;
-        tile.dataset.shopId = entry.shop.id;
+      if (openShops.length > 0) {
+        const grid = el('div', 'home-shop-grid');
+        for (const entry of openShops) {
+          const tileClasses = ['home-shop-tile', 'has-open'];
+          if (entry.isActive) tileClasses.push('is-current');
 
-        tile.appendChild(el('span', 'home-shop-tile-name', entry.shop.name));
+          const tile = el('button', tileClasses.join(' '));
+          tile.type = 'button';
+          tile.dataset.clientId = card.client.id;
+          tile.dataset.shopId = entry.shop.id;
 
-        const meta = el('div', 'home-shop-tile-meta');
-        if (entry.photoCount > 0) {
-          const photoInd = el('span', 'home-tile-photo-ind');
-          photoInd.setAttribute(
-            'title',
-            entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
-          );
-          photoInd.setAttribute(
-            'aria-label',
-            entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
-          );
-          photoInd.appendChild(ICONS.camera());
-          meta.appendChild(photoInd);
-        }
+          tile.appendChild(el('span', 'home-shop-tile-name', entry.shop.name));
 
-        if (entry.hasOpen) {
+          const meta = el('div', 'home-shop-tile-meta');
+          if (entry.photoCount > 0) {
+            const photoInd = el('span', 'home-tile-photo-ind');
+            photoInd.setAttribute(
+              'title',
+              entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
+            );
+            photoInd.setAttribute(
+              'aria-label',
+              entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
+            );
+            photoInd.appendChild(ICONS.camera());
+            meta.appendChild(photoInd);
+          }
+
           meta.appendChild(el('span', 'home-tile-count', String(entry.badgeCount)));
-        } else {
-          meta.appendChild(el('span', 'home-tile-empty-count', '0'));
+          tile.appendChild(meta);
+          tile.addEventListener('click', () => {
+            actions.onOpenShopFromHome(card.client.id, entry.shop.id);
+          });
+          grid.appendChild(tile);
         }
-
-        tile.appendChild(meta);
-        tile.addEventListener('click', () => {
-          actions.onOpenShopFromHome(card.client.id, entry.shop.id);
-        });
-        grid.appendChild(tile);
+        section.appendChild(grid);
       }
 
-      const addShopTile = el('button', 'home-shop-tile is-add-tile');
-      addShopTile.type = 'button';
-      addShopTile.setAttribute('aria-label', `Geschäft für ${card.client.name} hinzufügen`);
-      addShopTile.append(ICONS.plus(), el('span', '', 'Geschäft'));
-      addShopTile.addEventListener('click', () => {
-        actions.onAddShopForClientFromHome(card.client.id);
-      });
-      grid.appendChild(addShopTile);
+      if (emptyShops.length > 0) {
+        const emptyStrip = el('div', 'home-empty-shops');
+        for (const entry of emptyShops) {
+          const chipClasses = ['home-shop-chip'];
+          if (entry.isActive) chipClasses.push('is-current');
+          const chip = el('button', chipClasses.join(' '), entry.shop.name);
+          chip.type = 'button';
+          chip.dataset.clientId = card.client.id;
+          chip.dataset.shopId = entry.shop.id;
+          chip.addEventListener('click', () => {
+            actions.onOpenShopFromHome(card.client.id, entry.shop.id);
+          });
+          emptyStrip.appendChild(chip);
+        }
+        section.appendChild(emptyStrip);
+      }
 
-      section.appendChild(grid);
       view.appendChild(section);
     }
 
@@ -2112,16 +2119,29 @@ export function createUI(actions) {
       view.appendChild(chip);
     }
 
-    function buildCompleteShoppingSection({ openCount, doneCount, outOfStockCount }) {
-      const btnState = getCompleteShoppingButtonState({
-        openCount,
-        doneCount,
-        outOfStockCount,
-        photoCount,
-      });
+    function buildBottomActionSection() {
+      const btnState = getShoppingActionButtonState(list, photoCount);
       if (!btnState.visible) {
         clearCompleteArm();
         return null;
+      }
+
+      const wrap = el('div', 'shopping-complete-wrap');
+
+      if (btnState.mode === 'add_from_catalog') {
+        clearCompleteArm();
+        const addBtn = el(
+          'button',
+          'btn btn-block shopping-complete-btn is-neutral shopping-add-catalog-btn'
+        );
+        addBtn.type = 'button';
+        addBtn.setAttribute('aria-label', btnState.label);
+        addBtn.append(ICONS.plus(), el('span', '', btnState.label));
+        addBtn.addEventListener('click', () => {
+          actions.onAddFromCatalogForActiveShop();
+        });
+        wrap.appendChild(addBtn);
+        return wrap;
       }
 
       const scopeKey = `${activeClient.id}:${activeShop.id}`;
@@ -2129,10 +2149,9 @@ export function createUI(actions) {
         clearCompleteArm();
       }
 
-      const wrap = el('div', 'shopping-complete-wrap');
       const btn = el(
         'button',
-        btnState.variant === 'primary'
+        btnState.isAllDone
           ? 'btn btn-primary btn-block shopping-complete-btn is-primary'
           : 'btn btn-block shopping-complete-btn is-neutral'
       );
@@ -2215,11 +2234,7 @@ export function createUI(actions) {
       empty.appendChild(tip);
       view.appendChild(empty);
 
-      const completeSection = buildCompleteShoppingSection({
-        openCount: 0,
-        doneCount: 0,
-        outOfStockCount: 0,
-      });
+      const completeSection = buildBottomActionSection();
       if (completeSection) {
         view.appendChild(completeSection);
       }
@@ -2335,11 +2350,7 @@ export function createUI(actions) {
       view.appendChild(doneSection);
     }
 
-    const completeSection = buildCompleteShoppingSection({
-      openCount: openItems.length,
-      doneCount: doneItems.length,
-      outOfStockCount: outOfStockItems.length,
-    });
+    const completeSection = buildBottomActionSection();
     if (completeSection) {
       view.appendChild(completeSection);
     }
@@ -4795,7 +4806,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v21)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v22)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4803,8 +4814,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v21`
-          : `Speicher: ${persistLabel} · v21`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v22`
+          : `Speicher: ${persistLabel} · v22`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

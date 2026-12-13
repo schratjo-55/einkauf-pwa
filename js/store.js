@@ -2933,6 +2933,10 @@ export function resolveDefaultCatalogScope(appState, clientId, shopId) {
   return 'all';
 }
 
+export function resolveCatalogTargetScopeForShop(shopId) {
+  return shopId && shopId !== DEFAULT_SHOP_ID ? 'shop' : 'client';
+}
+
 export function searchCatalogWithFallback(
   appState,
   clientId,
@@ -3672,6 +3676,80 @@ export function getCompleteShoppingButtonState({
     label: 'Einkauf abschließen',
     isAllDone: false,
     hasProgress: false,
+  };
+}
+
+export function getShoppingActionButtonState(items = [], photoCount = 0) {
+  const list = Array.isArray(items) ? items : [];
+  const photos = Math.max(0, Number(photoCount) || 0);
+  const total = list.length;
+
+  let doneCount = 0;
+  let outOfStockCount = 0;
+  for (const item of list) {
+    if (item?.status === 'done') {
+      doneCount += 1;
+    } else if (item?.status === 'out_of_stock') {
+      outOfStockCount += 1;
+    }
+  }
+
+  const doneOrHandled = doneCount + outOfStockCount;
+  const openCount = total - doneOrHandled;
+  const progressRatio = total > 0 ? doneOrHandled / total : 0;
+
+  if (total === 0 && photos === 0) {
+    return {
+      visible: false,
+      mode: 'hidden',
+      variant: 'hidden',
+      label: '',
+      isAllDone: false,
+      total: 0,
+      doneCount: 0,
+      outOfStockCount: 0,
+      doneOrHandled: 0,
+      openCount: 0,
+      progressRatio: 0,
+    };
+  }
+
+  const meetsCompleteThreshold = total > 0 && doneOrHandled * 4 >= total * 3;
+  if (meetsCompleteThreshold || (total === 0 && photos > 0)) {
+    const isAllDone = total > 0 && openCount === 0;
+    const variant = isAllDone ? 'primary' : 'secondary';
+    const label = isAllDone
+      ? 'Einkauf fertig – Liste leeren'
+      : total > 0
+        ? `Einkauf abschließen (${doneOrHandled}/${total})`
+        : 'Einkauf abschließen';
+    return {
+      visible: true,
+      mode: 'complete',
+      variant,
+      label,
+      isAllDone,
+      total,
+      doneCount,
+      outOfStockCount,
+      doneOrHandled,
+      openCount,
+      progressRatio,
+    };
+  }
+
+  return {
+    visible: true,
+    mode: 'add_from_catalog',
+    variant: 'secondary',
+    label: 'Aus Auswahlliste hinzufügen',
+    isAllDone: false,
+    total,
+    doneCount,
+    outOfStockCount,
+    doneOrHandled,
+    openCount,
+    progressRatio,
   };
 }
 
