@@ -3648,7 +3648,7 @@ export function getCompleteShoppingButtonState({
       hasProgress: false,
     };
   }
-  if (openCount === 0) {
+  if (openCount === 0 && doneCount > 0) {
     return {
       visible: true,
       variant: 'primary',
@@ -3657,10 +3657,10 @@ export function getCompleteShoppingButtonState({
       hasProgress: true,
     };
   }
-  if (doneCount > 0) {
+  if (openCount > 0 && doneCount > 0) {
     return {
       visible: true,
-      variant: 'primary',
+      variant: 'secondary',
       label: `Einkauf abschließen (${doneCount}/${totalItems})`,
       isAllDone: false,
       hasProgress: true,
@@ -3668,7 +3668,7 @@ export function getCompleteShoppingButtonState({
   }
   return {
     visible: true,
-    variant: 'accent',
+    variant: 'secondary',
     label: 'Einkauf abschließen',
     isAllDone: false,
     hasProgress: false,

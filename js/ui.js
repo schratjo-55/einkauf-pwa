@@ -662,6 +662,9 @@ export function createUI(actions) {
 
   function renderHomeFilterMenu(state, viewState = {}) {
     if (!dom.homeClientFilterMenu || !state) return;
+    const prevListEl = dom.homeClientFilterMenu.querySelector('.home-filter-list');
+    const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
+
     const allCards = buildHomeOverviewData(state, viewState.photoCountsByKey, {
       includeHidden: true,
     });
@@ -731,7 +734,20 @@ export function createUI(actions) {
     }
 
     frag.appendChild(listWrap);
+
+    const footer = el('div', 'home-filter-footer');
+    const doneBtn = el('button', 'btn btn-primary btn-block home-filter-done-btn', 'Fertig');
+    doneBtn.type = 'button';
+    doneBtn.addEventListener('click', () => {
+      closeHomeFilter();
+    });
+    footer.appendChild(doneBtn);
+    frag.appendChild(footer);
+
     dom.homeClientFilterMenu.replaceChildren(frag);
+    if (prevScrollTop > 0) {
+      listWrap.scrollTop = prevScrollTop;
+    }
   }
 
   function openHomeFilter() {
@@ -761,6 +777,9 @@ export function createUI(actions) {
     } else {
       openHomeFilter();
     }
+  });
+  dom.homeClientFilterMenu?.addEventListener('click', (e) => {
+    e.stopPropagation();
   });
   dom.wakeLockBtn?.addEventListener('click', () => actions.onToggleWakeLock?.());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
@@ -797,11 +816,11 @@ export function createUI(actions) {
   });
 
   document.addEventListener('click', (e) => {
-    if (
-      homeFilterOpen &&
-      dom.homeClientFilterWrap &&
-      !dom.homeClientFilterWrap.contains(e.target)
-    ) {
+    if (!homeFilterOpen || !dom.homeClientFilterWrap) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const insideWrap =
+      path.includes(dom.homeClientFilterWrap) || dom.homeClientFilterWrap.contains(e.target);
+    if (!insideWrap) {
       closeHomeFilter();
     }
   });
@@ -2115,7 +2134,7 @@ export function createUI(actions) {
         'button',
         btnState.variant === 'primary'
           ? 'btn btn-primary btn-block shopping-complete-btn is-primary'
-          : 'btn btn-block shopping-complete-btn is-accent'
+          : 'btn btn-block shopping-complete-btn is-neutral'
       );
       btn.type = 'button';
 
@@ -2176,13 +2195,24 @@ export function createUI(actions) {
       toCatalogBtn.type = 'button';
       toCatalogBtn.addEventListener('click', () => actions.onSwitchTab('catalog'));
 
-      const bulkImportBtn = el('button', 'btn btn-secondary');
-      bulkImportBtn.type = 'button';
-      bulkImportBtn.append(ICONS.clipboard(), el('span', '', 'Liste einfügen'));
-      bulkImportBtn.addEventListener('click', () => actions.onOpenBulkImportSheet());
-
-      actWrap.append(toCatalogBtn, bulkImportBtn);
+      actWrap.append(toCatalogBtn);
       empty.appendChild(actWrap);
+
+      const tip = el('p', 'empty-state-tip');
+      const clipIcon = el('span', 'inline-tip-icon');
+      clipIcon.setAttribute('aria-hidden', 'true');
+      clipIcon.appendChild(ICONS.clipboard());
+      const camIcon = el('span', 'inline-tip-icon');
+      camIcon.setAttribute('aria-hidden', 'true');
+      camIcon.appendChild(ICONS.camera());
+      tip.append(
+        document.createTextNode('Tipp: Über '),
+        clipIcon,
+        document.createTextNode(' oder '),
+        camIcon,
+        document.createTextNode(' unten neben dem Eingabefeld fügst du eine Liste ein oder hängst ein Foto an.')
+      );
+      empty.appendChild(tip);
       view.appendChild(empty);
 
       const completeSection = buildCompleteShoppingSection({
@@ -4765,7 +4795,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v20)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v21)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4773,8 +4803,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v20`
-          : `Speicher: ${persistLabel} · v20`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v21`
+          : `Speicher: ${persistLabel} · v21`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

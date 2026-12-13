@@ -411,6 +411,28 @@ select:focus-visible {
   min-height: 44px;
 }
 
+.empty-state-tip {
+  margin: 14px auto 0;
+  max-width: 280px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.inline-tip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -2px;
+  margin: 0 2px;
+  color: var(--text-secondary);
+}
+
+.inline-tip-icon .icon {
+  width: 14px;
+  height: 14px;
+}
+
 /* --- Category Sections --- */
 
 .category-section {
@@ -800,14 +822,14 @@ select:focus-visible {
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.shopping-complete-btn.is-accent {
-  background-color: var(--accent-primary-tint);
-  border: 1.5px solid rgba(52, 211, 153, 0.65);
-  color: var(--accent-primary);
+.shopping-complete-btn.is-neutral {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
 }
 
-.shopping-complete-btn.is-accent:active {
-  background-color: rgba(52, 211, 153, 0.24);
+.shopping-complete-btn.is-neutral:active {
+  background-color: var(--bg-elevated);
 }
 
 .shopping-complete-btn.is-armed {
@@ -1317,7 +1339,7 @@ select:focus-visible {
 }
 
 .input-field-wrap:focus-within {
-  border-color: var(--accent-primary);
+  border-color: var(--border-strong);
 }
 
 .input-leading-icon {
@@ -1332,8 +1354,16 @@ select:focus-visible {
   background: transparent;
   border: none;
   outline: none;
+  box-shadow: none;
   font-size: 16px;
   color: var(--text-primary);
+}
+
+.search-input:focus,
+.search-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: none;
 }
 
 .search-input::placeholder {
@@ -1390,16 +1420,17 @@ select:focus-visible {
   border-radius: var(--radius-md);
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
+  color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .input-action-btn:active {
   background-color: var(--bg-hover);
   border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .camera-btn {
@@ -1410,19 +1441,22 @@ select:focus-visible {
   border-radius: var(--radius-md);
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  color: var(--accent-primary);
+  color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .camera-btn.has-photos {
-  border-color: rgba(52, 211, 153, 0.55);
-  background-color: var(--accent-primary-tint);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .camera-btn:active {
   background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .camera-badge {
@@ -3244,6 +3278,17 @@ select:focus-visible {
 .home-filter-count.has-open {
   background-color: var(--accent-primary-tint);
   color: var(--accent-primary);
+}
+
+.home-filter-footer {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.home-filter-done-btn {
+  min-height: 40px;
+  padding: 6px 12px;
+  font-size: 14px;
 }
 
 .home-view {
