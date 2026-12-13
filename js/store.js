@@ -1527,6 +1527,46 @@ export function takeAndDeleteScanPhotosForShop(
   return op;
 }
 
+export function takeAndDeleteScanPhotosForClient(clientId) {
+  if (!db || !clientId) return Promise.resolve([]);
+  const op = photoWriteQueue
+    .then(
+      () =>
+        new Promise((resolve, reject) => {
+          const removed = [];
+          const tx = db.transaction(STORE_SCAN_PHOTOS, 'readwrite');
+          const store = tx.objectStore(STORE_SCAN_PHOTOS);
+          const index = store.index('by_clientId');
+          const req = index.openCursor(IDBKeyRange.only(clientId));
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              if (cursor.value) {
+                removed.push(normalizePhotoRecord(cursor.value));
+              }
+              cursor.delete();
+              cursor.continue();
+            }
+          };
+          req.onerror = () => reject(req.error);
+          tx.oncomplete = () =>
+            resolve(removed.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)));
+          tx.onerror = () => reject(tx.error);
+        })
+    )
+    .then(async (removed) => {
+      if (removed.length > 0) {
+        await refreshPhotoCounts();
+        notify();
+      }
+      return removed;
+    });
+  photoWriteQueue = op.catch((err) => {
+    console.error('Fehler beim atomaren Entfernen der Personen-Fotos:', err);
+  });
+  return op;
+}
+
 export function deleteScanPhotosForClient(clientId) {
   if (!db || !clientId) return Promise.resolve();
   const op = photoWriteQueue.then(
@@ -1769,6 +1809,48 @@ export function updateClient(clientId, { name, color }) {
   return client;
 }
 
+export function applyDeleteClientWithSnapshot(appState, clientId) {
+  if (!appState || !Array.isArray(appState.clients) || appState.clients.length <= 1) {
+    return null;
+  }
+  const index = appState.clients.findIndex((c) => c.id === clientId);
+  if (index === -1) return null;
+
+  const snapshot = {
+    activeClientId: appState.activeClientId,
+    clients: cloneDeep(appState.clients || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    homeHiddenClientIds: cloneDeep(appState.settings?.homeHiddenClientIds || []),
+  };
+
+  const [deletedClient] = appState.clients.splice(index, 1);
+  if (appState.shoppingLists) {
+    delete appState.shoppingLists[clientId];
+  }
+  appState.clientCatalog = (appState.clientCatalog || []).filter(
+    (entry) => entry.clientId !== clientId
+  );
+  if (Array.isArray(appState.settings?.homeHiddenClientIds)) {
+    appState.settings.homeHiddenClientIds = appState.settings.homeHiddenClientIds.filter(
+      (id) => id !== clientId
+    );
+  }
+  if (appState.activeClientId === clientId) {
+    appState.activeClientId = appState.clients[0].id;
+  }
+
+  return { deletedClient, snapshot };
+}
+
+export function deleteClientWithUndo(clientId) {
+  const res = applyDeleteClientWithSnapshot(state, clientId);
+  if (!res) return null;
+  const previousPhotosPromise = takeAndDeleteScanPhotosForClient(clientId);
+  commit();
+  return { ...res, previousPhotosPromise };
+}
+
 export function deleteClient(clientId) {
   if (!state || state.clients.length <= 1) return false;
   const index = state.clients.findIndex((c) => c.id === clientId);
@@ -1841,9 +1923,71 @@ export function renameShop(shopId, newName, clientId = state?.activeClientId) {
   return shop;
 }
 
+export function applyDeleteShopWithSnapshot(appState, shopId, clientId) {
+  if (!appState || !shopId || shopId === DEFAULT_SHOP_ID) return null;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  if (!client || !Array.isArray(client.shops) || client.shops.length <= 1) return null;
+  const idx = client.shops.findIndex((s) => s.id === shopId);
+  if (idx === -1) return null;
+
+  const snapshot = {
+    activeClientId: appState.activeClientId,
+    clients: cloneDeep(appState.clients || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    homeHiddenClientIds: cloneDeep(appState.settings?.homeHiddenClientIds || []),
+  };
+
+  const [deletedShop] = client.shops.splice(idx, 1);
+  const list = Array.isArray(appState.shoppingLists?.[client.id])
+    ? appState.shoppingLists[client.id]
+    : [];
+  appState.shoppingLists[client.id] = list.filter(
+    (item) => (item.shopId || DEFAULT_SHOP_ID) !== shopId
+  );
+  if (client.activeShopId === shopId) {
+    const defaultShop = client.shops.find((s) => s.id === DEFAULT_SHOP_ID);
+    client.activeShopId = defaultShop ? defaultShop.id : client.shops[0].id;
+  }
+
+  return { deletedShop, clientId: client.id, snapshot };
+}
+
+export function deleteShopWithUndo(shopId, clientId = state?.activeClientId) {
+  const res = applyDeleteShopWithSnapshot(state, shopId, clientId);
+  if (!res) return null;
+  const previousPhotosPromise = takeAndDeleteScanPhotosForShop(res.clientId, shopId);
+  commit();
+  return { ...res, previousPhotosPromise };
+}
+
+export function applyRestoreManagementSnapshot(appState, snapshot) {
+  if (!appState || !snapshot || !Array.isArray(snapshot.clients) || snapshot.clients.length === 0) {
+    return false;
+  }
+  appState.clients = cloneDeep(snapshot.clients);
+  appState.activeClientId = snapshot.activeClientId || appState.clients[0].id;
+  if (Array.isArray(snapshot.clientCatalog)) {
+    appState.clientCatalog = cloneDeep(snapshot.clientCatalog);
+  }
+  if (snapshot.shoppingLists && typeof snapshot.shoppingLists === 'object') {
+    appState.shoppingLists = cloneDeep(snapshot.shoppingLists);
+  }
+  if (appState.settings && Array.isArray(snapshot.homeHiddenClientIds)) {
+    appState.settings.homeHiddenClientIds = cloneDeep(snapshot.homeHiddenClientIds);
+  }
+  return true;
+}
+
+export function restoreManagementSnapshot(snapshot) {
+  if (!applyRestoreManagementSnapshot(state, snapshot)) return false;
+  commit();
+  return true;
+}
+
 export function deleteShop(shopId, clientId = state?.activeClientId) {
   const client = getClientById(clientId);
-  if (!client || client.shops.length <= 1) return false;
+  if (!client || !shopId || shopId === DEFAULT_SHOP_ID || client.shops.length <= 1) return false;
   const idx = client.shops.findIndex((s) => s.id === shopId);
   if (idx === -1) return false;
 
@@ -1853,7 +1997,8 @@ export function deleteShop(shopId, clientId = state?.activeClientId) {
     (item) => (item.shopId || DEFAULT_SHOP_ID) !== shopId
   );
   if (client.activeShopId === shopId) {
-    client.activeShopId = client.shops[0].id;
+    const defaultShop = client.shops.find((s) => s.id === DEFAULT_SHOP_ID);
+    client.activeShopId = defaultShop ? defaultShop.id : client.shops[0].id;
   }
   deleteScanPhotosForShop(client.id, shopId).catch((err) => {
     console.warn('Scan-Fotos konnten beim Geschäfts-Löschen nicht entfernt werden:', err);

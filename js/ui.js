@@ -185,6 +185,20 @@ const ICONS = {
       ],
       'icon icon-sm'
     ),
+  trash: () =>
+    createSvgIcon(
+      [
+        {
+          d: 'M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      ],
+      'icon icon-sm'
+    ),
   bag: () =>
     createSvgIcon([
       {
@@ -620,10 +634,12 @@ export function createUI(actions) {
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
+    homeHeaderLeft: document.getElementById('home-header-left'),
     homeClientFilterWrap: document.getElementById('home-client-filter-wrap'),
     homeClientFilterBtn: document.getElementById('home-client-filter-btn'),
     homeClientFilterLabel: document.getElementById('home-client-filter-label'),
     homeClientFilterMenu: document.getElementById('home-client-filter-menu'),
+    homeAddClientBtn: document.getElementById('home-add-client-btn'),
     menuBtn: document.getElementById('menu-btn'),
     shopBar: document.getElementById('shop-bar'),
     updateBanner: document.getElementById('update-banner'),
@@ -788,6 +804,11 @@ export function createUI(actions) {
   dom.homeClientFilterMenu?.addEventListener('click', (e) => {
     e.stopPropagation();
   });
+  dom.homeAddClientBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeHomeFilter();
+    actions.onOpenNewClientFromHome();
+  });
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
@@ -911,11 +932,13 @@ export function createUI(actions) {
   // --- Bottom-Sheet-Hilfsfunktion ---
 
   let activeSheetOnClose = null;
+  let activeSheetRefresh = null;
   let lastFocusedBeforeSheet = null;
 
   function runActiveSheetCleanup() {
     const cleanup = activeSheetOnClose;
     activeSheetOnClose = null;
+    activeSheetRefresh = null;
     if (typeof cleanup === 'function') {
       try {
         cleanup();
@@ -926,7 +949,7 @@ export function createUI(actions) {
   }
 
   function closeSheet() {
-    if (dom.sheetRoot.hidden && !activeSheetOnClose) return;
+    if (dom.sheetRoot.hidden && !activeSheetOnClose && !activeSheetRefresh) return;
     runActiveSheetCleanup();
     dom.sheetRoot.hidden = true;
     dom.sheetRoot.replaceChildren();
@@ -971,10 +994,14 @@ export function createUI(actions) {
     header.append(h2, closeBtn);
     const body = el('div', options.stickyFooter ? 'sheet-body has-sticky-footer' : 'sheet-body');
     activeSheetOnClose = typeof options.onClose === 'function' ? options.onClose : null;
+    activeSheetRefresh = typeof options.onRefresh === 'function' ? options.onRefresh : null;
     const registerOnClose = (fn) => {
       activeSheetOnClose = typeof fn === 'function' ? fn : null;
     };
-    buildBody(body, closeSheet, registerOnClose);
+    const registerOnRefresh = (fn) => {
+      activeSheetRefresh = typeof fn === 'function' ? fn : null;
+    };
+    buildBody(body, closeSheet, registerOnClose, registerOnRefresh);
 
     sheet.append(handle, header, body);
     dom.sheetRoot.appendChild(sheet);
@@ -1560,11 +1587,13 @@ export function createUI(actions) {
         dom.headerSimpleTitle.textContent = isCatalog ? 'Auswahlliste' : 'Einkaufsliste';
       }
       dom.clientSwitcherBtn.hidden = true;
+      if (dom.homeHeaderLeft) dom.homeHeaderLeft.hidden = true;
       if (dom.homeClientFilterWrap) dom.homeClientFilterWrap.hidden = true;
       if (homeFilterOpen) closeHomeFilter();
     } else {
       if (dom.headerSimpleTitle) dom.headerSimpleTitle.hidden = true;
       dom.clientSwitcherBtn.hidden = isHome;
+      if (dom.homeHeaderLeft) dom.homeHeaderLeft.hidden = !isHome;
       if (dom.homeClientFilterWrap) {
         dom.homeClientFilterWrap.hidden = !isHome;
       }
@@ -2133,36 +2162,34 @@ export function createUI(actions) {
         section.appendChild(grid);
       }
 
-      if (emptyShops.length > 0) {
-        const emptyStrip = el('div', 'home-empty-shops');
-        for (const entry of emptyShops) {
-          const chipClasses = ['home-shop-chip'];
-          if (entry.isActive) chipClasses.push('is-current');
-          const chip = el('button', chipClasses.join(' '), entry.shop.name);
-          chip.type = 'button';
-          chip.dataset.clientId = card.client.id;
-          chip.dataset.shopId = entry.shop.id;
-          chip.addEventListener('click', () => {
-            actions.onOpenShopFromHome(card.client.id, entry.shop.id);
-          });
-          emptyStrip.appendChild(chip);
-        }
-        section.appendChild(emptyStrip);
+      const emptyStrip = el('div', 'home-empty-shops');
+      for (const entry of emptyShops) {
+        const chipClasses = ['home-shop-chip'];
+        if (entry.isActive) chipClasses.push('is-current');
+        const chip = el('button', chipClasses.join(' '), entry.shop.name);
+        chip.type = 'button';
+        chip.dataset.clientId = card.client.id;
+        chip.dataset.shopId = entry.shop.id;
+        chip.addEventListener('click', () => {
+          actions.onOpenShopFromHome(card.client.id, entry.shop.id);
+        });
+        emptyStrip.appendChild(chip);
       }
+
+      const addShopChip = el('button', 'home-shop-chip home-add-shop-chip');
+      addShopChip.type = 'button';
+      addShopChip.dataset.clientId = card.client.id;
+      addShopChip.setAttribute('aria-label', `Geschäft für ${card.client.name} hinzufügen`);
+      addShopChip.setAttribute('title', `Geschäft für ${card.client.name} hinzufügen`);
+      addShopChip.appendChild(ICONS.plus());
+      addShopChip.addEventListener('click', () => {
+        actions.onOpenAddShopForClientFromHome(card.client.id);
+      });
+      emptyStrip.appendChild(addShopChip);
+      section.appendChild(emptyStrip);
 
       view.appendChild(section);
     }
-
-    const addClientBtn = el(
-      'button',
-      'btn btn-secondary btn-block home-add-client-btn',
-      '+ Neue Person'
-    );
-    addClientBtn.type = 'button';
-    addClientBtn.addEventListener('click', () => {
-      actions.onOpenNewClientFromHome();
-    });
-    view.appendChild(addClientBtn);
 
     dom.mainContent.replaceChildren(view);
   }
@@ -3192,103 +3219,168 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet: Geschäfte verwalten & anlegen ---
+  // --- Bottom-Sheet: Geschäfte verwalten & anlegen (In-Place-Mehrfach-Löschen & Live-Undo, v24) ---
 
-  function openShopsSheet(state, viewState = {}) {
-    const activeClient =
-      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    if (!activeClient) return;
-    const activeShop = getActiveShop(activeClient.id);
+  function openShopsSheet(state, viewState = {}, options = {}) {
+    const managedClientId = options.clientId || state.activeClientId;
+    const initialClient =
+      state.clients.find((c) => c.id === managedClientId) || state.clients[0];
+    if (!initialClient) return;
 
-    openSheet(`Geschäfte (${activeClient.name})`, (body, close) => {
+    openSheet(`Geschäfte (${initialClient.name})`, (body, close, onClose, onRefresh) => {
       const listWrap = el('div', 'client-list');
-      const existingNorms = new Set(
-        (activeClient.shops || []).map((s) => normalizeItemName(s.name))
-      );
-
-      for (const shop of activeClient.shops || []) {
-        const isActive = shop.id === activeShop.id;
-        const shopItems = getListForShop(activeClient.id, shop.id);
-        const openCount = computeShopBadgeCount(
-          state,
-          activeClient.id,
-          shop.id,
-          viewState.photoCountsByKey
-        );
-
-        const row = el('div', 'client-row shop-manage-row');
-        row.dataset.shopId = shop.id;
-        if (isActive) row.classList.add('is-active');
-
-        const grip = el('span', 'drag-handle');
-        grip.setAttribute('role', 'button');
-        grip.setAttribute('aria-label', `${shop.name} verschieben`);
-        grip.setAttribute('title', 'Reihenfolge ändern');
-        grip.appendChild(ICONS.grip());
-
-        const selectBtn = el('button', 'client-row-select');
-        selectBtn.type = 'button';
-        const nameSpan = el('span', 'client-row-name', shop.name);
-        const countSpan = el(
-          'span',
-          'client-row-count',
-          openCount === 1 ? '1 offen' : `${openCount} offen`
-        );
-        selectBtn.append(nameSpan, countSpan);
-        if (isActive) {
-          const check = el('span', 'client-active-check');
-          check.style.color = 'var(--accent-primary)';
-          check.appendChild(ICONS.check());
-          selectBtn.appendChild(check);
-        }
-        selectBtn.addEventListener('click', () => {
-          actions.onSelectShop(shop.id);
-          close();
-        });
-
-        const editBtn = el('button', 'icon-btn');
-        editBtn.type = 'button';
-        editBtn.setAttribute('aria-label', `${shop.name} bearbeiten`);
-        editBtn.appendChild(ICONS.edit());
-        editBtn.addEventListener('click', () => {
-          openEditShopSheet(shop, (activeClient.shops || []).length > 1, shopItems.length);
-        });
-
-        row.append(grip, selectBtn, editBtn);
-        listWrap.appendChild(row);
-      }
-
-      if ((activeClient.shops || []).length > 1) {
-        attachVerticalHandleDrag(listWrap, {
-          itemSelector: '.shop-manage-row[data-shop-id]',
-          handleSelector: '.drag-handle',
-          idAttr: 'data-shop-id',
-          scrollContainer: body,
-          onReorder: (orderedShopIds) =>
-            actions.onReorderShops(activeClient.id, orderedShopIds),
-        });
-      }
-
-      body.appendChild(listWrap);
-      body.appendChild(el('div', 'divider'));
-
-      // Schnellvorschläge
       const suggField = el('div', 'form-field');
       suggField.appendChild(el('span', 'form-label', 'Schnell hinzufügen'));
       const suggWrap = el('div', 'suggestion-chips');
-      for (const label of SHOP_SUGGESTIONS) {
-        const exists = existingNorms.has(normalizeItemName(label));
-        const chip = el('button', 'suggestion-chip', exists ? label : `+ ${label}`);
-        chip.type = 'button';
-        if (exists) chip.classList.add('is-existing');
-        chip.addEventListener('click', () => {
-          actions.onAddShop(label);
-          close();
-        });
-        suggWrap.appendChild(chip);
-      }
       suggField.appendChild(suggWrap);
-      body.appendChild(suggField);
+
+      let armedShopId = null;
+      let armTimer = null;
+      function clearArm() {
+        if (armTimer) {
+          clearTimeout(armTimer);
+          armTimer = null;
+        }
+        armedShopId = null;
+      }
+      onClose(clearArm);
+
+      function renderShopsContent(curState, curViewState = {}) {
+        const prevScrollTop = body.scrollTop;
+        clearArm();
+
+        const client =
+          (curState?.clients || []).find((c) => c.id === managedClientId) || null;
+        if (!client) {
+          close();
+          return;
+        }
+        const activeShop = getActiveShop(client.id);
+        const shops = client.shops || [];
+        const existingNorms = new Set(shops.map((s) => normalizeItemName(s.name)));
+
+        const listFrag = document.createDocumentFragment();
+        const delBtnsById = new Map();
+
+        function disarmVisibleBtns() {
+          for (const [, entry] of delBtnsById) {
+            entry.btn.classList.remove('is-armed');
+            entry.btn.replaceChildren(ICONS.trash());
+            entry.btn.setAttribute('aria-label', `${entry.name} löschen`);
+          }
+        }
+
+        for (const shop of shops) {
+          const isActive = shop.id === activeShop.id;
+          const shopItems = getListForShop(client.id, shop.id);
+          const openCount = computeShopBadgeCount(
+            curState,
+            client.id,
+            shop.id,
+            curViewState.photoCountsByKey
+          );
+          const canDelete = shop.id !== DEFAULT_SHOP_ID && shops.length > 1;
+
+          const row = el('div', 'client-row shop-manage-row');
+          row.dataset.shopId = shop.id;
+          if (isActive) row.classList.add('is-active');
+
+          const grip = el('span', 'drag-handle');
+          grip.setAttribute('role', 'button');
+          grip.setAttribute('aria-label', `${shop.name} verschieben`);
+          grip.setAttribute('title', 'Reihenfolge ändern');
+          grip.appendChild(ICONS.grip());
+
+          const selectBtn = el('button', 'client-row-select');
+          selectBtn.type = 'button';
+          const nameSpan = el('span', 'client-row-name', shop.name);
+          const countSpan = el(
+            'span',
+            'client-row-count',
+            openCount === 1 ? '1 offen' : `${openCount} offen`
+          );
+          selectBtn.append(nameSpan, countSpan);
+          if (isActive) {
+            const check = el('span', 'client-active-check');
+            check.style.color = 'var(--accent-primary)';
+            check.appendChild(ICONS.check());
+            selectBtn.appendChild(check);
+          }
+          selectBtn.addEventListener('click', () => {
+            actions.onSelectShop(shop.id, client.id);
+            close();
+          });
+
+          const editBtn = el('button', 'icon-btn');
+          editBtn.type = 'button';
+          editBtn.setAttribute('aria-label', `${shop.name} bearbeiten`);
+          editBtn.appendChild(ICONS.edit());
+          editBtn.addEventListener('click', () => {
+            openEditShopSheet(shop, canDelete, shopItems.length, client.id, options);
+          });
+
+          row.append(grip, selectBtn, editBtn);
+
+          if (canDelete) {
+            const delBtn = el('button', 'icon-btn row-delete-btn');
+            delBtn.type = 'button';
+            delBtn.setAttribute('aria-label', `${shop.name} löschen`);
+            delBtn.setAttribute('title', 'Geschäft löschen');
+            delBtn.appendChild(ICONS.trash());
+            delBtnsById.set(shop.id, { btn: delBtn, name: shop.name });
+
+            delBtn.addEventListener('click', () => {
+              if (armedShopId !== shop.id) {
+                clearArm();
+                disarmVisibleBtns();
+                armedShopId = shop.id;
+                delBtn.classList.add('is-armed');
+                delBtn.replaceChildren(el('span', '', 'Löschen?'));
+                delBtn.setAttribute('aria-label', `Wirklich ${shop.name} löschen?`);
+                armTimer = setTimeout(() => {
+                  clearArm();
+                  disarmVisibleBtns();
+                }, 3000);
+                return;
+              }
+              clearArm();
+              actions.onDeleteShop(shop.id, client.id);
+            });
+            row.appendChild(delBtn);
+          }
+
+          listFrag.appendChild(row);
+        }
+
+        listWrap.replaceChildren(listFrag);
+
+        if (shops.length > 1) {
+          attachVerticalHandleDrag(listWrap, {
+            itemSelector: '.shop-manage-row[data-shop-id]',
+            handleSelector: '.drag-handle',
+            idAttr: 'data-shop-id',
+            scrollContainer: body,
+            onReorder: (orderedShopIds) =>
+              actions.onReorderShops(client.id, orderedShopIds),
+          });
+        }
+
+        const suggFrag = document.createDocumentFragment();
+        for (const label of SHOP_SUGGESTIONS) {
+          const exists = existingNorms.has(normalizeItemName(label));
+          const chip = el('button', 'suggestion-chip', exists ? label : `+ ${label}`);
+          chip.type = 'button';
+          if (exists) chip.classList.add('is-existing');
+          chip.addEventListener('click', () => {
+            actions.onAddShop(label, client.id, { switchTo: !options.stayInHome });
+            close();
+          });
+          suggFrag.appendChild(chip);
+        }
+        suggWrap.replaceChildren(suggFrag);
+
+        body.scrollTop = prevScrollTop;
+      }
 
       // Freitext
       const form = el('form', 'form-field');
@@ -3308,15 +3400,17 @@ export function createUI(actions) {
         e.preventDefault();
         const name = nameInput.value.trim();
         if (!name) return;
-        actions.onAddShop(name);
+        actions.onAddShop(name, managedClientId, { switchTo: !options.stayInHome });
         close();
       });
 
-      body.appendChild(form);
+      body.append(listWrap, el('div', 'divider'), suggField, form);
+      renderShopsContent(state, viewState);
+      onRefresh((nextState, nextViewState) => renderShopsContent(nextState, nextViewState));
     });
   }
 
-  function openEditShopSheet(shop, canDelete, itemCount) {
+  function openEditShopSheet(shop, canDelete, itemCount, managedClientId, parentOptions = {}) {
     openSheet('Geschäft bearbeiten', (body, close) => {
       const form = el('form', 'sheet-body');
       form.style.padding = '0';
@@ -3335,7 +3429,7 @@ export function createUI(actions) {
       saveBtn.type = 'submit';
       actionsWrap.appendChild(saveBtn);
 
-      if (canDelete) {
+      if (canDelete && shop.id !== DEFAULT_SHOP_ID) {
         let armed = false;
         const delBtn = el('button', 'btn btn-danger btn-block', 'Geschäft löschen');
         delBtn.type = 'button';
@@ -3348,13 +3442,22 @@ export function createUI(actions) {
                 : `Wirklich „${shop.name}“ löschen?`;
             return;
           }
-          actions.onDeleteShop(shop.id);
-          close();
+          actions.onDeleteShop(shop.id, managedClientId);
+          openShopsSheet(lastRenderedState, lastRenderedViewState || {}, {
+            ...parentOptions,
+            clientId: managedClientId,
+          });
         });
         actionsWrap.appendChild(delBtn);
       } else {
         actionsWrap.appendChild(
-          el('span', 'form-hint', 'Das letzte verbleibende Geschäft kann nicht gelöscht werden.')
+          el(
+            'span',
+            'form-hint',
+            shop.id === DEFAULT_SHOP_ID
+              ? '„Allgemein“ kann nicht gelöscht werden.'
+              : 'Das letzte verbleibende Geschäft kann nicht gelöscht werden.'
+          )
         );
       }
 
@@ -3363,7 +3466,7 @@ export function createUI(actions) {
         e.preventDefault();
         const name = nameInput.value.trim();
         if (!name) return;
-        actions.onRenameShop(shop.id, name);
+        actions.onRenameShop(shop.id, name, managedClientId);
         close();
       });
 
@@ -3371,77 +3474,136 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet: Klienten-Umschalter & Verwaltung ---
+  // --- Bottom-Sheet: Personen verwalten (In-Place-Mehrfach-Löschen & Live-Undo, v24) ---
 
-  function openClientsSheet(state, viewState = {}) {
-    openSheet('Personen verwalten', (body, close) => {
+  function openClientsSheet(state, viewState = {}, options = {}) {
+    openSheet('Personen verwalten', (body, close, onClose, onRefresh) => {
       const listWrap = el('div', 'client-list');
 
-      for (const client of state.clients) {
-        const isActive = client.id === state.activeClientId;
-        const openCount = computeClientBadgeCount(
-          state,
-          client.id,
-          viewState.photoCountsByKey
-        );
-
-        const row = el('div', 'client-row client-manage-row');
-        row.dataset.clientId = client.id;
-        if (isActive) row.classList.add('is-active');
-
-        const grip = el('span', 'drag-handle');
-        grip.setAttribute('role', 'button');
-        grip.setAttribute('aria-label', `${client.name} verschieben`);
-        grip.setAttribute('title', 'Reihenfolge ändern');
-        grip.appendChild(ICONS.grip());
-
-        const selectBtn = el('button', 'client-row-select');
-        selectBtn.type = 'button';
-        const dot = el('span', 'client-dot');
-        dot.style.backgroundColor = client.color;
-        const nameSpan = el('span', 'client-row-name', client.name);
-        const countSpan = el(
-          'span',
-          'client-row-count',
-          openCount === 1 ? '1 offen' : `${openCount} offen`
-        );
-        selectBtn.append(dot, nameSpan, countSpan);
-        if (isActive) {
-          const activeCheck = el('span', 'client-active-check');
-          activeCheck.style.color = client.color;
-          activeCheck.setAttribute('aria-label', 'Aktive Person');
-          activeCheck.appendChild(ICONS.check());
-          selectBtn.appendChild(activeCheck);
+      let armedClientId = null;
+      let armTimer = null;
+      function clearArm() {
+        if (armTimer) {
+          clearTimeout(armTimer);
+          armTimer = null;
         }
-        selectBtn.addEventListener('click', () => {
-          actions.onSelectClient(client.id);
-          close();
-        });
-
-        const editBtn = el('button', 'icon-btn');
-        editBtn.type = 'button';
-        editBtn.setAttribute('aria-label', `${client.name} bearbeiten`);
-        editBtn.appendChild(ICONS.edit());
-        editBtn.addEventListener('click', () => {
-          openEditClientSheet(client, state.clients.length > 1);
-        });
-
-        row.append(grip, selectBtn, editBtn);
-        listWrap.appendChild(row);
+        armedClientId = null;
       }
+      onClose(clearArm);
 
-      if (state.clients.length > 1) {
-        attachVerticalHandleDrag(listWrap, {
-          itemSelector: '.client-manage-row[data-client-id]',
-          handleSelector: '.drag-handle',
-          idAttr: 'data-client-id',
-          scrollContainer: body,
-          onReorder: (orderedClientIds) => actions.onReorderClients(orderedClientIds),
-        });
+      function renderClientsList(curState, curViewState = {}) {
+        const prevScrollTop = body.scrollTop;
+        clearArm();
+
+        const clients = curState?.clients || [];
+        const canDelete = clients.length > 1;
+        const listFrag = document.createDocumentFragment();
+        const delBtnsById = new Map();
+
+        function disarmVisibleBtns() {
+          for (const [, entry] of delBtnsById) {
+            entry.btn.classList.remove('is-armed');
+            entry.btn.replaceChildren(ICONS.trash());
+            entry.btn.setAttribute('aria-label', `${entry.name} löschen`);
+          }
+        }
+
+        for (const client of clients) {
+          const isActive = client.id === curState.activeClientId;
+          const openCount = computeClientBadgeCount(
+            curState,
+            client.id,
+            curViewState.photoCountsByKey
+          );
+
+          const row = el('div', 'client-row client-manage-row');
+          row.dataset.clientId = client.id;
+          if (isActive) row.classList.add('is-active');
+
+          const grip = el('span', 'drag-handle');
+          grip.setAttribute('role', 'button');
+          grip.setAttribute('aria-label', `${client.name} verschieben`);
+          grip.setAttribute('title', 'Reihenfolge ändern');
+          grip.appendChild(ICONS.grip());
+
+          const selectBtn = el('button', 'client-row-select');
+          selectBtn.type = 'button';
+          const dot = el('span', 'client-dot');
+          dot.style.backgroundColor = client.color;
+          const nameSpan = el('span', 'client-row-name', client.name);
+          const countSpan = el(
+            'span',
+            'client-row-count',
+            openCount === 1 ? '1 offen' : `${openCount} offen`
+          );
+          selectBtn.append(dot, nameSpan, countSpan);
+          if (isActive) {
+            const activeCheck = el('span', 'client-active-check');
+            activeCheck.style.color = client.color;
+            activeCheck.setAttribute('aria-label', 'Aktive Person');
+            activeCheck.appendChild(ICONS.check());
+            selectBtn.appendChild(activeCheck);
+          }
+          selectBtn.addEventListener('click', () => {
+            actions.onSelectClient(client.id);
+            close();
+          });
+
+          const editBtn = el('button', 'icon-btn');
+          editBtn.type = 'button';
+          editBtn.setAttribute('aria-label', `${client.name} bearbeiten`);
+          editBtn.appendChild(ICONS.edit());
+          editBtn.addEventListener('click', () => {
+            openEditClientSheet(client, canDelete, options);
+          });
+
+          row.append(grip, selectBtn, editBtn);
+
+          if (canDelete) {
+            const delBtn = el('button', 'icon-btn row-delete-btn');
+            delBtn.type = 'button';
+            delBtn.setAttribute('aria-label', `${client.name} löschen`);
+            delBtn.setAttribute('title', 'Person löschen');
+            delBtn.appendChild(ICONS.trash());
+            delBtnsById.set(client.id, { btn: delBtn, name: client.name });
+
+            delBtn.addEventListener('click', () => {
+              if (armedClientId !== client.id) {
+                clearArm();
+                disarmVisibleBtns();
+                armedClientId = client.id;
+                delBtn.classList.add('is-armed');
+                delBtn.replaceChildren(el('span', '', 'Löschen?'));
+                delBtn.setAttribute('aria-label', `Wirklich ${client.name} löschen?`);
+                armTimer = setTimeout(() => {
+                  clearArm();
+                  disarmVisibleBtns();
+                }, 3000);
+                return;
+              }
+              clearArm();
+              actions.onDeleteClient(client.id);
+            });
+            row.appendChild(delBtn);
+          }
+
+          listFrag.appendChild(row);
+        }
+
+        listWrap.replaceChildren(listFrag);
+
+        if (clients.length > 1) {
+          attachVerticalHandleDrag(listWrap, {
+            itemSelector: '.client-manage-row[data-client-id]',
+            handleSelector: '.drag-handle',
+            idAttr: 'data-client-id',
+            scrollContainer: body,
+            onReorder: (orderedClientIds) => actions.onReorderClients(orderedClientIds),
+          });
+        }
+
+        body.scrollTop = prevScrollTop;
       }
-
-      body.appendChild(listWrap);
-      body.appendChild(el('div', 'divider'));
 
       const form = el('form', 'form-field');
       form.appendChild(el('span', 'form-label', 'Neue Person anlegen'));
@@ -3472,7 +3634,11 @@ export function createUI(actions) {
       }
       form.appendChild(swatches);
 
-      const submitBtn = el('button', 'btn btn-primary btn-block', '+ Person anlegen & wechseln');
+      const submitBtn = el(
+        'button',
+        'btn btn-primary btn-block',
+        options.stayInHome ? '+ Person anlegen' : '+ Person anlegen & wechseln'
+      );
       submitBtn.type = 'submit';
       form.appendChild(submitBtn);
 
@@ -3480,15 +3646,23 @@ export function createUI(actions) {
         e.preventDefault();
         const name = nameInput.value.trim();
         if (!name) return;
-        actions.onAddClient({ name, color: selectedColor });
+        actions.onAddClient({ name, color: selectedColor, switchTo: !options.stayInHome });
         close();
       });
 
-      body.appendChild(form);
+      body.append(listWrap, el('div', 'divider'), form);
+      renderClientsList(state, viewState);
+      onRefresh((nextState, nextViewState) => renderClientsList(nextState, nextViewState));
+
+      if (options.focusAddInput) {
+        requestAnimationFrame(() => {
+          nameInput.focus();
+        });
+      }
     });
   }
 
-  function openEditClientSheet(client, canDelete) {
+  function openEditClientSheet(client, canDelete, parentOptions = {}) {
     openSheet('Person bearbeiten', (body, close) => {
       const form = el('form', 'sheet-body');
       form.style.padding = '0';
@@ -3539,7 +3713,7 @@ export function createUI(actions) {
             return;
           }
           actions.onDeleteClient(client.id);
-          close();
+          openClientsSheet(lastRenderedState, lastRenderedViewState || {}, parentOptions);
         });
         actionsWrap.appendChild(delBtn);
       } else {
@@ -4923,7 +5097,7 @@ export function createUI(actions) {
       footerActionsRow.append(helpTriggerBtn, resetTriggerBtn);
       body.appendChild(footerActionsRow);
 
-      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v23)
+      // Einzeilige Status-Fußzeile (Speicher + Persistenz + Version v24)
       const persistLabel = !storageInfo.supported
         ? 'lokal'
         : storageInfo.persisted
@@ -4931,8 +5105,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v23`
-          : `Speicher: ${persistLabel} · v23`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v24`
+          : `Speicher: ${persistLabel} · v24`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -4948,16 +5122,19 @@ export function createUI(actions) {
       dom.suggestionsPopover.hidden = true;
       dom.suggestionsPopover.replaceChildren();
       renderHomeView(state, viewState);
-      return;
-    }
-    if (!isSimpleMode) {
-      renderShopBar(state, viewState);
-    }
-    renderSuggestions(state, viewState);
-    if (viewState.activeTab === 'list' || (isSimpleMode && viewState.activeTab === 'home')) {
-      renderShoppingList(state);
     } else {
-      renderCatalogView(state, viewState);
+      if (!isSimpleMode) {
+        renderShopBar(state, viewState);
+      }
+      renderSuggestions(state, viewState);
+      if (viewState.activeTab === 'list' || (isSimpleMode && viewState.activeTab === 'home')) {
+        renderShoppingList(state);
+      } else {
+        renderCatalogView(state, viewState);
+      }
+    }
+    if (!dom.sheetRoot.hidden && typeof activeSheetRefresh === 'function') {
+      activeSheetRefresh(state, viewState);
     }
   }
 

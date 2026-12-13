@@ -171,8 +171,19 @@ const actions = {
     renderApp();
   },
 
+  onOpenAddShopForClientFromHome(clientId) {
+    ui.openShopsSheet(store.getState(), viewState, {
+      clientId,
+      stayInHome: true,
+    });
+  },
+
   onOpenNewClientFromHome() {
-    ui.openClientsSheet(store.getState(), viewState);
+    ui.closeHomeFilter?.();
+    ui.openClientsSheet(store.getState(), viewState, {
+      stayInHome: true,
+      focusAddInput: true,
+    });
   },
 
   onSearchInput(value) {
@@ -385,10 +396,13 @@ const actions = {
     store.setItemQtyAndUnit(itemId, qty, unit);
   },
 
-  onSelectShop(shopId) {
+  onSelectShop(shopId, clientId = undefined) {
     photoViewer?.close();
     resetSelectionPickMode();
-    store.setActiveShop(shopId);
+    if (clientId && clientId !== store.getState()?.activeClientId) {
+      store.setActiveClient(clientId);
+    }
+    store.setActiveShop(shopId, clientId || store.getState()?.activeClientId);
     syncCatalogScopeFallback();
     viewState.suggestionsOpen = false;
     renderApp();
@@ -398,30 +412,48 @@ const actions = {
     ui.openShopsSheet(store.getState(), viewState);
   },
 
-  onAddShop(name) {
-    const res = store.addShop({ name, switchTo: true });
+  onAddShop(name, clientId = undefined, { switchTo = true } = {}) {
+    const targetClientId = clientId || store.getState()?.activeClientId;
+    const res = store.addShop({ name, switchTo }, targetClientId);
     if (res?.shop) {
       resetSelectionPickMode();
       syncCatalogScopeFallback();
       refreshFrozenShopOrder();
       renderApp();
-      ui.showSnackbar(`Geschäft „${res.shop.name}“ aktiv`, { durationMs: 2000 });
+      ui.showSnackbar(
+        switchTo ? `Geschäft „${res.shop.name}“ aktiv` : `Geschäft „${res.shop.name}“ hinzugefügt`,
+        { durationMs: 2000 }
+      );
     }
   },
 
-  onRenameShop(shopId, name) {
-    store.renameShop(shopId, name);
+  onRenameShop(shopId, name, clientId = undefined) {
+    store.renameShop(shopId, name, clientId || store.getState()?.activeClientId);
   },
 
-  onDeleteShop(shopId) {
-    const deleted = store.deleteShop(shopId);
-    if (deleted) {
-      resetSelectionPickMode();
-      syncCatalogScopeFallback();
-      refreshFrozenShopOrder();
-      syncPhotoCounts();
-      ui.showSnackbar('Geschäft gelöscht', { durationMs: 2200 });
-    }
+  onDeleteShop(shopId, clientId = undefined) {
+    const res = store.deleteShopWithUndo(shopId, clientId || store.getState()?.activeClientId);
+    if (!res) return;
+    resetSelectionPickMode();
+    syncCatalogScopeFallback();
+    refreshFrozenShopOrder();
+    res.previousPhotosPromise?.then(() => syncPhotoCounts());
+    ui.showSnackbar(`Geschäft „${res.deletedShop.name}“ gelöscht`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: async () => {
+        store.restoreManagementSnapshot(res.snapshot);
+        if (res.previousPhotosPromise) {
+          const photos = await res.previousPhotosPromise;
+          if (photos && photos.length > 0) {
+            await store.restoreScanPhotos(photos);
+          }
+        }
+        syncCatalogScopeFallback();
+        refreshFrozenShopOrder();
+        await syncPhotoCounts();
+      },
+    });
   },
 
   onToggleDoneSection(isOpen) {
@@ -573,9 +605,9 @@ const actions = {
     renderApp();
   },
 
-  onAddClient({ name, color }) {
+  onAddClient({ name, color, switchTo = true }) {
     resetSelectionPickMode();
-    store.addClient({ name, color, switchTo: true });
+    store.addClient({ name, color, switchTo });
     syncCatalogScopeFallback();
     refreshFrozenShopOrder();
     renderApp();
@@ -587,14 +619,28 @@ const actions = {
   },
 
   onDeleteClient(clientId) {
-    const deleted = store.deleteClient(clientId);
-    if (deleted) {
-      resetSelectionPickMode();
-      syncCatalogScopeFallback();
-      refreshFrozenShopOrder();
-      syncPhotoCounts();
-      ui.showSnackbar('Person gelöscht', { durationMs: 2400 });
-    }
+    const res = store.deleteClientWithUndo(clientId);
+    if (!res) return;
+    resetSelectionPickMode();
+    syncCatalogScopeFallback();
+    refreshFrozenShopOrder();
+    res.previousPhotosPromise?.then(() => syncPhotoCounts());
+    ui.showSnackbar(`Person „${res.deletedClient.name}“ gelöscht`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: async () => {
+        store.restoreManagementSnapshot(res.snapshot);
+        if (res.previousPhotosPromise) {
+          const photos = await res.previousPhotosPromise;
+          if (photos && photos.length > 0) {
+            await store.restoreScanPhotos(photos);
+          }
+        }
+        syncCatalogScopeFallback();
+        refreshFrozenShopOrder();
+        await syncPhotoCounts();
+      },
+    });
   },
 
   onOpenNewCatalogItem(initialName) {
