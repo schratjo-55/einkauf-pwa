@@ -2032,6 +2032,17 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+.bulk-shop-chip {
+  background-color: var(--accent-primary-tint);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.bulk-shop-chip.is-new-shop {
+  border-style: dashed;
+}
+
 .backup-summary-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

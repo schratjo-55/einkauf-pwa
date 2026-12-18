@@ -4535,7 +4535,7 @@ export function createUI(actions) {
         const textarea = el('textarea', 'form-textarea');
         textarea.id = 'bulk-import-textarea';
         textarea.placeholder =
-          '- Paradeiser\n- 2x Vollmilch (bio)\n• 250 g Faschiertes\n• Semmeln';
+          '# Billa Plus\n2x Vollmilch (bio)\n300 g Beinschinken\n# Spar\n10x Vollkornspitz';
         textarea.setAttribute('aria-label', 'Artikelliste zum Importieren');
         textField.appendChild(textarea);
         form.appendChild(textField);
@@ -4575,6 +4575,21 @@ export function createUI(actions) {
           const activeMeta = ctx.metaById[target] || ctx.metaById.base_catalog;
           previewWrap.replaceChildren();
 
+          const activeShopGroups = (analysis.shopGroups || []).filter(
+            (g) => g.newCount > 0
+          );
+          if (analysis.hasShopSections && target !== 'base_catalog') {
+            const count = analysis.shopGroups.length;
+            const shopWord = count === 1 ? 'Geschäft' : 'Geschäfte';
+            const modeWord = target === 'shopping_list' ? 'Einkaufsliste' : 'Auswahlliste';
+            targetContextHint.textContent = `Ziel: ${modeWord} · ${activeClient.name} · ${count} ${shopWord} per # erkannt`;
+          } else {
+            targetContextHint.textContent =
+              target === 'base_catalog'
+                ? activeMeta.contextLabel
+                : `Ziel: ${activeMeta.contextLabel}`;
+          }
+
           if (analysis.newCount === 0 && analysis.existingCount === 0) {
             statsEl.className = 'bulk-stats';
             statsEl.textContent = 'Noch keine Artikel eingegeben.';
@@ -4584,7 +4599,19 @@ export function createUI(actions) {
           }
 
           statsEl.className = analysis.newCount > 0 ? 'bulk-stats has-new' : 'bulk-stats';
-          if (target === 'shop_selection' || target === 'client_selection') {
+          if (analysis.hasShopSections && target !== 'base_catalog') {
+            const shopCnt = activeShopGroups.length || analysis.shopGroups.length;
+            const shopWord = shopCnt === 1 ? 'Geschäft' : 'Geschäften';
+            const newShopsHint =
+              analysis.newShopNames.length > 0
+                ? ` · neu angelegt: ${analysis.newShopNames.join(', ')}`
+                : '';
+            const dupHint =
+              analysis.existingCount > 0
+                ? `, ${analysis.existingCount} bereits vorhanden`
+                : '';
+            statsEl.textContent = `${analysis.newCount} Artikel in ${shopCnt} ${shopWord}${newShopsHint}${dupHint}`;
+          } else if (target === 'shop_selection' || target === 'client_selection') {
             const detailParts = [];
             if (analysis.reusedCatalogCount > 0) {
               detailParts.push(`${analysis.reusedCatalogCount} aus Katalog`);
@@ -4599,7 +4626,22 @@ export function createUI(actions) {
             statsEl.textContent = `${analysis.newCount} ${newWord} importiert, ${analysis.existingCount} bereits vorhanden`;
           }
 
-          for (const item of analysis.toImport.slice(0, 8)) {
+          if (analysis.hasShopSections && target !== 'base_catalog') {
+            for (const g of analysis.shopGroups) {
+              if (g.newCount <= 0 && g.existingCount <= 0) continue;
+              const newTag = g.isNewShop && g.newCount > 0 ? ' · neu' : '';
+              const chipCls =
+                g.isNewShop && g.newCount > 0
+                  ? 'bulk-preview-chip bulk-shop-chip is-new-shop'
+                  : 'bulk-preview-chip bulk-shop-chip';
+              previewWrap.appendChild(
+                el('span', chipCls, `${g.shopName}: ${g.newCount}${newTag}`)
+              );
+            }
+          }
+
+          const maxItemChips = analysis.hasShopSections && target !== 'base_catalog' ? 5 : 8;
+          for (const item of analysis.toImport.slice(0, maxItemChips)) {
             const catShort = CATEGORY_MAP[item.category]?.shortLabel || 'Sonstiges';
             const qtyPrefix =
               target === 'shopping_list' && (item.unit || item.qty !== 1)
@@ -4609,17 +4651,25 @@ export function createUI(actions) {
               el('span', 'bulk-preview-chip', `${qtyPrefix}${item.name} · ${catShort}`)
             );
           }
-          if (analysis.toImport.length > 8) {
+          if (analysis.toImport.length > maxItemChips) {
             previewWrap.appendChild(
-              el('span', 'bulk-preview-chip', `+${analysis.toImport.length - 8} weitere`)
+              el('span', 'bulk-preview-chip', `+${analysis.toImport.length - maxItemChips} weitere`)
             );
           }
 
           importBtn.disabled = analysis.newCount === 0;
-          importBtn.textContent =
-            analysis.newCount === 0
-              ? `Keine neuen Artikel für ${activeMeta.submitTarget}`
-              : `${analysis.newCount} Artikel → ${activeMeta.submitTarget}`;
+          if (analysis.newCount === 0) {
+            importBtn.textContent = `Keine neuen Artikel für ${activeMeta.submitTarget}`;
+          } else if (analysis.hasShopSections && target !== 'base_catalog') {
+            if (activeShopGroups.length === 1) {
+              const modeWord = target === 'shopping_list' ? 'Einkaufsliste' : 'Auswahlliste';
+              importBtn.textContent = `${analysis.newCount} Artikel → ${modeWord} „${activeShopGroups[0].shopName}“`;
+            } else {
+              importBtn.textContent = `${analysis.newCount} Artikel → ${activeShopGroups.length} Geschäfte`;
+            }
+          } else {
+            importBtn.textContent = `${analysis.newCount} Artikel → ${activeMeta.submitTarget}`;
+          }
         }
 
         textarea.addEventListener('input', updatePreview);

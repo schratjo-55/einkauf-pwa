@@ -948,19 +948,36 @@ const actions = {
       });
       return;
     }
+    syncCatalogScopeFallback();
     refreshFrozenShopOrder();
     renderApp();
-    const label =
+    const baseLabel =
       res.importedCount === 1
-        ? '1 Artikel importiert'
-        : `${res.importedCount} Artikel importiert`;
-    const suffix = res.skippedCount > 0 ? ` (${res.skippedCount} übersprungen)` : '';
-    ui.showSnackbar(`${label}${suffix}`, {
+        ? '1 Artikel'
+        : `${res.importedCount} Artikel`;
+    const shopSuffix =
+      res.hasShopSections && res.affectedShopCount > 1
+        ? ` in ${res.affectedShopCount} Geschäfte`
+        : '';
+    const extraParts = [];
+    if (Array.isArray(res.createdShops) && res.createdShops.length > 0) {
+      extraParts.push(
+        res.createdShops.length === 1
+          ? `neues Geschäft: ${res.createdShops[0]}`
+          : `${res.createdShops.length} neue Geschäfte`
+      );
+    }
+    if (res.skippedCount > 0) {
+      extraParts.push(`${res.skippedCount} übersprungen`);
+    }
+    const extraSuffix = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
+    ui.showSnackbar(`${baseLabel}${shopSuffix} importiert${extraSuffix}`, {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
       onUndo: () => {
         if (res.snapshot) {
           store.restoreCatalogSnapshot(res.snapshot);
+          syncCatalogScopeFallback();
           refreshFrozenShopOrder();
           renderApp();
         }

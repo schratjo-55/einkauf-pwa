@@ -4493,7 +4493,7 @@ export async function applyImportedState(validatedState) {
 // --- Bulk-Text-Import (Parser, Analyse & atomarer Import) ---
 
 const LEADING_QTY_UNIT_RE =
-  /^(\d+(?:[.,]\d+)?)\s*(?:(x|×)|(stk\.?|stück|dag|g|kg|pkg\.?|l)\b)\s+(.+)$/i;
+  /^(\d+(?:[.,]\d+)?)\s*(?:(x|×)|(stk\.?|stück|dag|g|kg|pkg\.?|l))\s+(.+)$/i;
 const LEADING_BARE_QTY_RE = /^(\d+)\s+(.+)$/;
 const TRAILING_NOTE_RE = /^(.+?)\s*\(([^()]+)\)\s*$/;
 
@@ -4696,12 +4696,31 @@ export function resolveQuickSubmitPayload(rawValue, mergedCatalog = []) {
   };
 }
 
+const BULK_SHOP_HEADER_RE = /^#{1,3}\s+(.+?)\s*[:#]*\s*$/;
+
+export function parseBulkShopHeader(rawLine) {
+  if (typeof rawLine !== 'string') return null;
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(BULK_SHOP_HEADER_RE);
+  if (!match) return null;
+  const shopName = match[1].replace(/\s+/g, ' ').trim();
+  if (!shopName || !normalizeItemName(shopName)) return null;
+  return shopName;
+}
+
 export function parseBulkTextLines(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return [];
   const lines = rawText.split(/\r?\n/);
   const parsed = [];
+  let currentShopName = null;
 
   for (const rawLine of lines) {
+    const headerShop = parseBulkShopHeader(rawLine);
+    if (headerShop) {
+      currentShopName = headerShop;
+      continue;
+    }
     const entry = parseQuickInputLine(rawLine);
     if (!entry) continue;
     parsed.push({
@@ -4709,6 +4728,7 @@ export function parseBulkTextLines(rawText) {
       qty: entry.qty,
       unit: entry.unit,
       note: entry.note,
+      shopName: currentShopName,
     });
   }
 
@@ -4816,6 +4836,40 @@ export function resolveBulkImportContext(appState = state, viewState = {}) {
   };
 }
 
+function resolveShopBucketForBulk(client, defaultShopId, sectionShopName) {
+  const shops = Array.isArray(client?.shops) ? client.shops : [];
+  if (!sectionShopName) {
+    const active =
+      shops.find((s) => s.id === defaultShopId) ||
+      shops[0] || { id: DEFAULT_SHOP_ID, name: 'Allgemein' };
+    return {
+      key: active.id || DEFAULT_SHOP_ID,
+      shopId: active.id || DEFAULT_SHOP_ID,
+      shopName: active.name || 'Allgemein',
+      isNewShop: false,
+      hasExplicitShop: false,
+    };
+  }
+  const norm = normalizeItemName(sectionShopName);
+  const existing = shops.find((s) => normalizeItemName(s.name) === norm);
+  if (existing) {
+    return {
+      key: existing.id,
+      shopId: existing.id,
+      shopName: existing.name,
+      isNewShop: false,
+      hasExplicitShop: true,
+    };
+  }
+  return {
+    key: `new:${norm}`,
+    shopId: null,
+    shopName: sectionShopName,
+    isNewShop: true,
+    hasExplicitShop: true,
+  };
+}
+
 export function analyzeBulkImport(
   rawText,
   appState = state,
@@ -4834,6 +4888,9 @@ export function analyzeBulkImport(
       existingCount: 0,
       reusedCatalogCount: 0,
       newCatalogCount: 0,
+      hasShopSections: false,
+      shopGroups: [],
+      newShopNames: [],
     };
   }
 
@@ -4847,48 +4904,113 @@ export function analyzeBulkImport(
   const mergedCatalog = resolvedClientId
     ? mergeCatalogForClient(appState, resolvedClientId)
     : [];
+  const clientList = appState.shoppingLists?.[resolvedClientId] || [];
 
-  let existingNames = [];
-  if (resolvedTarget === 'base_catalog') {
-    existingNames = baseCatalog.map((b) => b.name);
-  } else if (resolvedTarget === 'legacy_client_catalog') {
-    existingNames = mergedCatalog.map((m) => m.name);
-  } else if (resolvedTarget === 'shop_selection') {
-    const shopItems = filterCatalogByScope(
-      appState,
-      resolvedClientId,
-      resolvedShopId,
-      'shop'
-    );
-    existingNames = shopItems.map((m) => m.name);
-  } else if (resolvedTarget === 'client_selection') {
-    const directIds = new Set(Array.isArray(client?.selectionIds) ? client.selectionIds : []);
-    existingNames = mergedCatalog
-      .filter((m) => m.baseId === null || directIds.has(getCatalogItemId(m)))
-      .map((m) => m.name);
-  } else {
-    // 'shopping_list'
-    const clientList = appState.shoppingLists?.[resolvedClientId] || [];
-    existingNames = clientList
-      .filter(
-        (i) =>
-          (i.shopId || DEFAULT_SHOP_ID) === resolvedShopId && i.status === 'open'
-      )
-      .map((i) => i.name);
+  const supportsShopSections =
+    resolvedTarget !== 'base_catalog' && resolvedTarget !== 'legacy_client_catalog';
+  const hasShopSections =
+    supportsShopSections && entries.some((entry) => Boolean(entry.shopName));
+
+  const existingNamesCache = new Map();
+  function getExistingNamesForBucket(bucket) {
+    const cacheKey = supportsShopSections ? bucket.key : '__global__';
+    if (existingNamesCache.has(cacheKey)) {
+      return existingNamesCache.get(cacheKey);
+    }
+    let names = [];
+    if (resolvedTarget === 'base_catalog') {
+      names = baseCatalog.map((b) => b.name);
+    } else if (resolvedTarget === 'legacy_client_catalog') {
+      names = mergedCatalog.map((m) => m.name);
+    } else if (resolvedTarget === 'shop_selection') {
+      if (bucket.shopId) {
+        const shopItems = filterCatalogByScope(
+          appState,
+          resolvedClientId,
+          bucket.shopId,
+          'shop'
+        );
+        names = shopItems.map((m) => m.name);
+      }
+    } else if (resolvedTarget === 'client_selection') {
+      if (bucket.hasExplicitShop) {
+        if (bucket.shopId) {
+          const shopItems = filterCatalogByScope(
+            appState,
+            resolvedClientId,
+            bucket.shopId,
+            'shop'
+          );
+          names = shopItems.map((m) => m.name);
+        }
+      } else {
+        const directIds = new Set(
+          Array.isArray(client?.selectionIds) ? client.selectionIds : []
+        );
+        names = mergedCatalog
+          .filter((m) => m.baseId === null || directIds.has(getCatalogItemId(m)))
+          .map((m) => m.name);
+      }
+    } else {
+      // 'shopping_list'
+      if (bucket.shopId) {
+        names = clientList
+          .filter(
+            (i) =>
+              (i.shopId || DEFAULT_SHOP_ID) === bucket.shopId && i.status === 'open'
+          )
+          .map((i) => i.name);
+      }
+    }
+    existingNamesCache.set(cacheKey, names);
+    return names;
   }
 
+  const shopGroupsMap = new Map();
   const toImport = [];
   const duplicates = [];
   let reusedCatalogCount = 0;
   let newCatalogCount = 0;
 
   for (const entry of entries) {
+    const bucket = supportsShopSections
+      ? resolveShopBucketForBulk(client, resolvedShopId, entry.shopName)
+      : {
+          key: '__global__',
+          shopId: resolvedShopId,
+          shopName: '',
+          isNewShop: false,
+          hasExplicitShop: false,
+        };
+
+    let group = null;
+    if (supportsShopSections) {
+      group = shopGroupsMap.get(bucket.key);
+      if (!group) {
+        group = {
+          key: bucket.key,
+          shopId: bucket.shopId,
+          shopName: bucket.shopName,
+          isNewShop: bucket.isNewShop,
+          hasExplicitShop: bucket.hasExplicitShop,
+          newCount: 0,
+          existingCount: 0,
+        };
+        shopGroupsMap.set(bucket.key, group);
+      }
+    }
+
+    const existingNames = getExistingNamesForBucket(bucket);
     const existsInTarget = existingNames.some((n) => sameNameDeAT(n, entry.name));
-    const existsInBatch = toImport.some((t) => sameNameDeAT(t.name, entry.name));
+    const existsInBatch = toImport.some(
+      (t) => t.targetShopKey === bucket.key && sameNameDeAT(t.name, entry.name)
+    );
 
     if (existsInTarget || existsInBatch) {
+      if (group) group.existingCount += 1;
       duplicates.push({
         name: entry.name,
+        shopName: bucket.shopName,
         reason: existsInTarget ? 'existing' : 'duplicate_in_text',
       });
       continue;
@@ -4917,9 +5039,14 @@ export function analyzeBulkImport(
       } else {
         newCatalogCount += 1;
       }
-    } else if (resolvedTarget === 'base_catalog' || resolvedTarget === 'legacy_client_catalog') {
+    } else if (
+      resolvedTarget === 'base_catalog' ||
+      resolvedTarget === 'legacy_client_catalog'
+    ) {
       newCatalogCount += 1;
     }
+
+    if (group) group.newCount += 1;
 
     toImport.push({
       name: catalogMatch ? catalogMatch.name : entry.name,
@@ -4936,8 +5063,18 @@ export function analyzeBulkImport(
         resolvedTarget === 'shopping_list' && mergedMatch
           ? { baseId: mergedMatch.baseId, clientItemId: mergedMatch.clientItemId }
           : null,
+      targetShopKey: bucket.key,
+      targetShopId: bucket.shopId,
+      targetShopName: bucket.shopName,
+      isNewShop: bucket.isNewShop,
+      hasExplicitShop: bucket.hasExplicitShop,
     });
   }
+
+  const shopGroups = supportsShopSections ? Array.from(shopGroupsMap.values()) : [];
+  const newShopNames = shopGroups
+    .filter((g) => g.isNewShop && g.newCount > 0)
+    .map((g) => g.shopName);
 
   return {
     target: resolvedTarget,
@@ -4947,6 +5084,9 @@ export function analyzeBulkImport(
     existingCount: duplicates.length,
     reusedCatalogCount,
     newCatalogCount,
+    hasShopSections,
+    shopGroups,
+    newShopNames,
   };
 }
 
@@ -4965,6 +5105,9 @@ export function applyBulkImport(
       newCatalogCount: 0,
       reusedCatalogCount: 0,
       target: resolvedTarget,
+      hasShopSections: false,
+      affectedShopCount: 0,
+      createdShops: [],
       snapshot: null,
     };
   }
@@ -4989,6 +5132,9 @@ export function applyBulkImport(
       newCatalogCount: 0,
       reusedCatalogCount: 0,
       target: resolvedTarget,
+      hasShopSections: analysis.hasShopSections,
+      affectedShopCount: 0,
+      createdShops: [],
       snapshot: null,
     };
   }
@@ -5001,6 +5147,33 @@ export function applyBulkImport(
   };
 
   const now = Date.now();
+  const createdShopIdByKey = new Map();
+  const createdShops = [];
+  const affectedShopIds = new Set();
+  let firstImportedShopId = null;
+
+  if (analysis.hasShopSections && client) {
+    if (!Array.isArray(client.shops)) {
+      client.shops = createDefaultShops();
+    }
+    for (const group of analysis.shopGroups) {
+      if (!group.isNewShop || group.newCount <= 0) continue;
+      const cleanShopName = String(group.shopName || '').trim();
+      if (!cleanShopName) continue;
+      const newShop = {
+        id: createId('shop'),
+        name: cleanShopName,
+        selectionIds: [],
+      };
+      client.shops.push(newShop);
+      createdShopIdByKey.set(group.key, newShop.id);
+      createdShops.push(cleanShopName);
+    }
+  }
+
+  function resolveEffectiveShopId(item) {
+    return item.targetShopId || createdShopIdByKey.get(item.targetShopKey) || targetShop;
+  }
 
   if (resolvedTarget === 'base_catalog') {
     for (const item of analysis.toImport) {
@@ -5034,23 +5207,36 @@ export function applyBulkImport(
     resolvedTarget === 'shop_selection' ||
     resolvedTarget === 'client_selection'
   ) {
-    const selectionShopId =
-      resolvedTarget === 'shop_selection' ? targetShop : DEFAULT_SHOP_ID;
     for (const item of analysis.toImport) {
+      const itemShopId = resolveEffectiveShopId(item);
+      const selectionShopId =
+        item.hasExplicitShop || resolvedTarget === 'shop_selection'
+          ? itemShopId
+          : DEFAULT_SHOP_ID;
+      affectedShopIds.add(selectionShopId);
+      if (!firstImportedShopId) firstImportedShopId = selectionShopId;
+
       let catalogId = item.reuseCatalogId;
       if (!catalogId) {
-        const created = {
-          id: createId('base'),
-          name: item.name,
-          category: item.category,
-          defaultQty: sanitizeQty(item.qty, item.unit),
-          unit: normalizeUnit(item.unit),
-          note: item.note,
-          createdAt: now,
-          updatedAt: now,
-        };
-        appState.baseCatalog.push(created);
-        catalogId = created.id;
+        const alreadyCreated = appState.baseCatalog.find((b) =>
+          sameNameDeAT(b.name, item.name)
+        );
+        if (alreadyCreated) {
+          catalogId = alreadyCreated.id;
+        } else {
+          const created = {
+            id: createId('base'),
+            name: item.name,
+            category: item.category,
+            defaultQty: sanitizeQty(item.qty, item.unit),
+            unit: normalizeUnit(item.unit),
+            note: item.note,
+            createdAt: now,
+            updatedAt: now,
+          };
+          appState.baseCatalog.push(created);
+          catalogId = created.id;
+        }
       }
       applyAddToSelection(appState, catalogId, resolvedClientId, selectionShopId);
     }
@@ -5061,11 +5247,15 @@ export function applyBulkImport(
     }
     const list = appState.shoppingLists[resolvedClientId];
     for (const item of analysis.toImport) {
-      const sel = ensureItemInSelection(appState, resolvedClientId, targetShop, item);
+      const itemShopId = resolveEffectiveShopId(item);
+      affectedShopIds.add(itemShopId);
+      if (!firstImportedShopId) firstImportedShopId = itemShopId;
+
+      const sel = ensureItemInSelection(appState, resolvedClientId, itemShopId, item);
       applyAddListItem(
         list,
         {
-          shopId: targetShop,
+          shopId: itemShopId,
           name: item.name,
           qty: item.qty,
           unit: item.unit,
@@ -5078,12 +5268,24 @@ export function applyBulkImport(
     }
   }
 
+  if (
+    analysis.hasShopSections &&
+    client &&
+    firstImportedShopId &&
+    !affectedShopIds.has(client.activeShopId)
+  ) {
+    client.activeShopId = firstImportedShopId;
+  }
+
   return {
     importedCount: analysis.toImport.length,
     skippedCount: analysis.existingCount,
     newCatalogCount: analysis.newCatalogCount,
     reusedCatalogCount: analysis.reusedCatalogCount,
     target: resolvedTarget,
+    hasShopSections: analysis.hasShopSections,
+    affectedShopCount: affectedShopIds.size,
+    createdShops,
     snapshot,
   };
 }
