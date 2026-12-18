@@ -62,6 +62,62 @@ export const UNIT_MAP = Object.freeze(
   Object.fromEntries(UNITS.map((u) => [u.id, u]))
 );
 
+const PRICE_SEGMENT_RE =
+  /(?:€|\beur\b|\beuro\b|\bcent\b|\bct\.?\b|\d+[,.]\s*-|(?:\baktion\b|\bab\s+\d+|\d+\s*\+\s*\d+)[^\n]*\d+[,.]\d{1,2}\b|^\s*(?:ca\.?\s*)?\d+[,.]\d{2}\s*$)/i;
+
+const INLINE_PRICE_RE =
+  /(?:\s*(?:[-–—·|,;/]\s*)?(?:(?:\d+\s*\+\s*\d+\s+)?aktion|ab\s+\d+\s*(?:stk\.?|stück|pkg\.?)?)?\s*(?:ca\.?\s*)?(?:\d+(?:[,.]\d{1,2}|[,.]\s*-)\s*(?:€|(?:eur|euro)\b)|\d+[,.]\s*-(?=\s|$))|(?:€|\b(?:eur|euro)\b)\s*\d+(?:[,.]\d{1,2}|[,.]\s*-)?)/gi;
+
+/**
+ * Entfernt Preis- und Aktionspreis-Angaben aus Notizen, bevor ein Artikel in den
+ * Grundkatalog bzw. die Auswahlliste übernommen wird (v29).
+ * Dauerhafte Produktinfos (z. B. "500 g Tasse", "In Bedienung", "Clever · 125 g", "0,5 l")
+ * bleiben vollständig erhalten; auf der Einkaufsliste bleiben Preise unverändert stehen.
+ */
+export function stripPricesFromNote(rawNote) {
+  const input = String(rawNote ?? '').trim();
+  if (!input) return '';
+
+  const sepRe = /\s*(?:·|;|\||,(?=\s))\s*/;
+  const joiner = input.includes('·') ? ' · ' : ', ';
+  const rawParts = input.split(sepRe);
+  const cleanedParts = [];
+
+  for (const rawPart of rawParts) {
+    let part = rawPart.trim();
+    if (!part) continue;
+
+    if (PRICE_SEGMENT_RE.test(part)) {
+      const stripped = part
+        .replace(INLINE_PRICE_RE, '')
+        .replace(
+          /\b(?:(?:\d+\s*\+\s*\d+\s+)?aktion|ab\s+\d+\s*(?:stk\.?|stück|pkg\.?)?)\s*$/i,
+          ''
+        )
+        .replace(/^[\s·,;\-–—|/]+|[\s·,;\-–—|/]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (
+        stripped &&
+        !PRICE_SEGMENT_RE.test(stripped) &&
+        !/^(?:ca\.?\s*)?\d+(?:[,.]\d{1,2})?$/.test(stripped)
+      ) {
+        cleanedParts.push(stripped);
+      }
+      continue;
+    }
+
+    part = part
+      .replace(INLINE_PRICE_RE, '')
+      .replace(/^[\s·,;\-–—|/]+|[\s·,;\-–—|/]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (part) cleanedParts.push(part);
+  }
+
+  return cleanedParts.join(joiner);
+}
+
 export function normalizeUnit(rawUnit) {
   const s = String(rawUnit ?? '').trim();
   if (!s) return '';
@@ -379,6 +435,9 @@ export function migrateState(loaded) {
       if (category !== b.category) migrated = true;
       const unit = normalizeUnit(b.unit);
       if (b.unit === undefined) migrated = true;
+      const rawNote = String(b.note ?? '');
+      const cleanCatalogNote = stripPricesFromNote(rawNote);
+      if (cleanCatalogNote !== rawNote) migrated = true;
       baseCatalog.push({
         ...b,
         id,
@@ -386,7 +445,7 @@ export function migrateState(loaded) {
         category,
         unit,
         defaultQty: sanitizeQty(b.defaultQty, unit),
-        note: String(b.note ?? ''),
+        note: cleanCatalogNote,
       });
     }
   } else if (loaded.baseCatalog !== undefined) {
@@ -437,11 +496,20 @@ export function migrateState(loaded) {
         if (entry.unit === undefined) migrated = true;
         unit = normalizeUnit(entry.unit);
       }
+      let nextNote = entry.note;
+      if (typeof entry.note === 'string') {
+        const cleanedOverrideNote = stripPricesFromNote(entry.note);
+        if (cleanedOverrideNote !== entry.note) {
+          nextNote = cleanedOverrideNote;
+          migrated = true;
+        }
+      }
       clientCatalog.push({
         ...entry,
         name: nextName,
         category: nextCategory,
         unit,
+        note: nextNote,
         defaultQty:
           entry.defaultQty === null || entry.defaultQty === undefined
             ? isOverride
@@ -3445,7 +3513,7 @@ export function ensureItemInSelection(appState, clientId, shopId, itemData) {
       category,
       defaultQty: sanitizeQty(itemData?.defaultQty ?? itemData?.qty ?? 1, unit),
       unit,
-      note: String(itemData?.note ?? '').trim(),
+      note: stripPricesFromNote(itemData?.note),
       createdAt: now,
       updatedAt: now,
     };
@@ -5093,8 +5161,8 @@ export function resolveBulkImportContext(appState = state, viewState = {}) {
   };
 
   const options =
-    defaultTarget === 'base_catalog'
-      ? [metaById.base_catalog]
+    defaultTarget === 'base_catalog' || defaultTarget === 'shopping_list'
+      ? [metaById[defaultTarget]]
       : [metaById[defaultTarget], metaById.base_catalog];
 
   return {
@@ -5652,7 +5720,7 @@ export function applyBulkImport(
         category: item.category,
         defaultQty: sanitizeQty(item.qty, item.unit),
         unit: normalizeUnit(item.unit),
-        note: item.note,
+        note: stripPricesFromNote(item.note),
         createdAt: now,
         updatedAt: now,
       });
@@ -5667,7 +5735,7 @@ export function applyBulkImport(
         category: item.category,
         defaultQty: sanitizeQty(item.qty, item.unit),
         unit: normalizeUnit(item.unit),
-        note: item.note,
+        note: stripPricesFromNote(item.note),
         hidden: false,
         updatedAt: now,
       });
@@ -5703,7 +5771,7 @@ export function applyBulkImport(
             category: item.category,
             defaultQty: sanitizeQty(item.qty, item.unit),
             unit: normalizeUnit(item.unit),
-            note: item.note,
+            note: stripPricesFromNote(item.note),
             createdAt: now,
             updatedAt: now,
           };

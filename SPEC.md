@@ -292,12 +292,12 @@ Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Gesch
 ### Bulk-Text-Import (kontextsensitiv, ein Artikel pro Zeile)
 - Erreichbar über das `⋮`-Menü sowie direkt über den **„Liste einfügen“**-Icon-Button (`#bulk-import-btn`) neben dem unteren Eingabefeld in Einkaufsliste und Auswahlliste (öffnet exakt denselben Handler mit kontextsensitiv vorausgewähltem Ziel).
 - Mehrzeiliges Textfeld zum Einfügen beliebiger Listen (z. B. aus WhatsApp/Notizen), ein Artikel pro Zeile — inkl. **1-Tap-Button „Einfügen“** (`navigator.clipboard.readText()`) direkt rechts in der Label-Zeile über dem Textfeld (hängt bei bestehendem Inhalt mit Zeilenumbruch an; bei fehlender Berechtigung kurzer Toast).
-- **Kontext-Automatik & maximal 2 eindeutige Ziel-Optionen:**
-  - Aktiver Tab *Einkaufsliste* → Standardziel `shopping_list` (`Einkaufsliste · {Klient} / {Geschäft}`).
-  - Aktiver Tab *Auswahlliste* mit Scope *Geschäft* → Standardziel `shop_selection` (`Auswahlliste · {Klient} / {Geschäft}`).
-  - Aktiver Tab *Auswahlliste* mit Scope *Klient* → Standardziel `client_selection` (`Auswahlliste · {Klient}`).
-  - Aktiver Tab *Auswahlliste* mit Scope *Gesamt* → Standardziel `base_catalog` (feste Anzeige `Ziel: Gesamtkatalog (alle Klienten)`).
-  - Außerhalb von *Gesamt* genau 2 eindeutig beschriftete Segmente mit Icon: links das aktuelle Kontextziel (vorausgewählt) und rechts `Gesamtkatalog`.
+- **Kontext-Automatik & klare Ziel-Steuerung (v29):**
+  - Aktiver Tab *Einkaufsliste* → festes Ziel `shopping_list` (`Einkaufsliste · {Klient} / {Geschäft}`, dynamisch aktualisiert bei `@ Person` / `# Geschäft`) – ohne ablenkende `Gesamtkatalog`-Auswahl.
+  - Aktiver Tab *Auswahlliste* mit Scope *Geschäft* → Standardziel `shop_selection` (`Auswahlliste · {Klient} / {Geschäft}`) + Option `Gesamtkatalog`.
+  - Aktiver Tab *Auswahlliste* mit Scope *Klient* → Standardziel `client_selection` (`Auswahlliste · {Klient}`) + Option `Gesamtkatalog`.
+  - Aktiver Tab *Auswahlliste* mit Scope *Gesamt* → festes Ziel `base_catalog` (`Ziel: Gesamtkatalog (alle Personen)`).
+- **Preisfreie Auswahlliste (`stripPricesFromNote`, v29):** Preis- und Aktionspreis-Angaben (z. B. `Aktion 2,99 €`, `ab 2 Pkg. 2,89 €`, `0,75 €`, `1+1 Aktion 3,99 €`) bleiben auf der aktuellen **Einkaufsliste** vollständig erhalten, werden aber beim automatischen Übernehmen in den Grundkatalog bzw. die Auswahlliste (`ensureItemInSelection`, Katalog-Bulk-Import sowie Migration bestehender Katalogeinträge) automatisch aus der Notiz entfernt – dauerhafte Produktinfos (`500 g Tasse`, `In Bedienung`, `Clever · 125 g`, `0,5 l`) bleiben bestehen.
 - **Sprechender Primär-Button & 4,5-s-Undo:** Der Submit-Button im Sticky-Footer nennt dynamisch Anzahl und Ziel (z. B. `5 Artikel → Einkaufsliste „Lidl“`, `4 Artikel → Auswahlliste „Lidl“`, `15 Artikel → Gesamtkatalog`); jeder Bulk-Import bietet eine **4,5-s-Undo-Snackbar** mit vollständiger Snapshot-Wiederherstellung.
 - **Zeilen-Parser & duplikatfreie Import-Logik (offline, `de-AT`):**
   - Bereinigt Leerzeilen, führende Aufzählungszeichen (`- `, `• `, `* `, `1. `, `[ ] `, `[x] `) und überflüssige Leerzeichen; extrahiert Mengen/Einheiten (`dag`, `g`, `kg`, `l`, `Pkg.`) sowie Klammer-Notizen.

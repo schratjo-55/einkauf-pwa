@@ -4429,12 +4429,11 @@ export function createUI(actions) {
         }
 
         const segBtns = [];
+        let fixedBarLabel = null;
         if (ctx.options.length === 1) {
           const fixedBar = el('div', 'bulk-target-fixed');
-          fixedBar.append(
-            makeTargetIcon(ctx.options[0].icon),
-            el('span', '', ctx.options[0].contextLabel)
-          );
+          fixedBarLabel = el('span', '', ctx.options[0].contextLabel);
+          fixedBar.append(makeTargetIcon(ctx.options[0].icon), fixedBarLabel);
           targetField.appendChild(fixedBar);
         } else {
           targetField.appendChild(el('span', 'form-label', 'Ziel'));
@@ -4552,7 +4551,7 @@ export function createUI(actions) {
 
           if ((hasClients || hasShops) && target !== 'base_catalog') {
             const modeWord = target === 'shopping_list' ? 'Einkaufsliste' : 'Auswahlliste';
-            const parts = [`Ziel: ${modeWord}`];
+            const parts = [modeWord];
             if (hasClients) {
               const cGroups = analysis.clientGroups || [];
               if (cGroups.length === 1) {
@@ -4562,7 +4561,7 @@ export function createUI(actions) {
                     : cGroups[0].clientName
                 );
               } else {
-                parts.push(`${cGroups.length} Personen per @ erkannt`);
+                parts.push(`${cGroups.length} Personen per @`);
               }
             } else {
               parts.push(activeClient.name);
@@ -4571,12 +4570,21 @@ export function createUI(actions) {
               const sCnt = analysis.shopGroups.length;
               parts.push(`${sCnt} ${sCnt === 1 ? 'Geschäft' : 'Geschäfte'} per #`);
             }
-            targetContextHint.textContent = parts.join(' · ');
+            const dynamicLabel = parts.join(' · ');
+            if (fixedBarLabel) {
+              fixedBarLabel.textContent = dynamicLabel;
+            } else {
+              targetContextHint.textContent = `Ziel: ${dynamicLabel}`;
+            }
           } else {
-            targetContextHint.textContent =
-              target === 'base_catalog'
-                ? activeMeta.contextLabel
-                : `Ziel: ${activeMeta.contextLabel}`;
+            if (fixedBarLabel) {
+              fixedBarLabel.textContent = activeMeta.contextLabel;
+            } else {
+              targetContextHint.textContent =
+                target === 'base_catalog'
+                  ? activeMeta.contextLabel
+                  : `Ziel: ${activeMeta.contextLabel}`;
+            }
           }
 
           const hasActionable =
@@ -5206,8 +5214,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v28`
-          : `Speicher: ${persistLabel} · v28`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v29`
+          : `Speicher: ${persistLabel} · v29`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
