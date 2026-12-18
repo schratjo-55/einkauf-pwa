@@ -13,7 +13,7 @@ import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import { normalizeItemName } from './categories.js';
 
 const viewState = {
-  activeTab: 'list', // 'home' | 'list' | 'catalog' (beim Start über resolveInitialTab ermittelt)
+  activeTab: 'list', // 'list' | 'catalog'
   searchQuery: '',
   catalogCategory: 'all',
   catalogScope: 'all', // 'shop' | 'client' | 'all'
@@ -98,9 +98,8 @@ function renderApp() {
   cancelCatalogSearchDebounce();
   const state = store.getState();
   if (!state || !ui) return;
-  if (store.getUiComplexityState(state).isSimpleMode && viewState.activeTab === 'home') {
+  if (viewState.activeTab !== 'list' && viewState.activeTab !== 'catalog') {
     viewState.activeTab = 'list';
-    ui.closeHomeFilter?.();
   }
   ui.render(state, viewState);
 }
@@ -128,13 +127,8 @@ function handleAddResultFeedback(result) {
 
 const actions = {
   onSwitchTab(tab) {
-    const state = store.getState();
-    const targetTab =
-      tab === 'home' && store.getUiComplexityState(state).isSimpleMode ? 'list' : tab;
+    const targetTab = tab === 'catalog' ? 'catalog' : 'list';
     if (viewState.activeTab === targetTab) return;
-    if (targetTab !== 'home') {
-      ui?.closeHomeFilter?.();
-    }
     cancelCatalogSearchDebounce();
     resetSelectionPickMode();
     viewState.activeTab = targetTab;
@@ -145,49 +139,7 @@ const actions = {
     renderApp();
   },
 
-  onToggleHomeClientVisibility(clientId) {
-    store.toggleHomeClientVisibility(clientId);
-  },
-
-  onApplyHomeFilterPreset(preset) {
-    store.applyHomeClientFilterPreset(preset, viewState.photoCountsByKey);
-  },
-
-  onOpenShopFromHome(clientId, shopId) {
-    cancelCatalogSearchDebounce();
-    photoViewer?.close();
-    resetSelectionPickMode();
-    const state = store.getState();
-    if (clientId && state && clientId !== state.activeClientId) {
-      store.setActiveClient(clientId);
-    }
-    if (shopId) {
-      store.setActiveShop(shopId, clientId || store.getState()?.activeClientId);
-    }
-    syncCatalogScopeFallback();
-    viewState.activeTab = 'list';
-    viewState.suggestionsOpen = false;
-    refreshFrozenShopOrder();
-    renderApp();
-  },
-
-  onOpenAddShopForClientFromHome(clientId) {
-    ui.openShopsSheet(store.getState(), viewState, {
-      clientId,
-      stayInHome: true,
-    });
-  },
-
-  onOpenNewClientFromHome() {
-    ui.closeHomeFilter?.();
-    ui.openClientsSheet(store.getState(), viewState, {
-      stayInHome: true,
-      focusAddInput: true,
-    });
-  },
-
   onSearchInput(value) {
-    if (viewState.activeTab === 'home') return;
     viewState.searchQuery = value;
     viewState.suggestionsOpen = viewState.activeTab === 'list' && value.trim().length > 0;
     cancelCatalogSearchDebounce();
@@ -214,7 +166,6 @@ const actions = {
   },
 
   onCloseSuggestions() {
-    if (viewState.activeTab === 'home') return;
     viewState.suggestionsOpen = false;
     renderSearchOnly();
   },
@@ -560,6 +511,10 @@ const actions = {
     });
   },
 
+  onOpenClientSwitcher() {
+    ui.openClientSwitcherSheet(store.getState(), viewState);
+  },
+
   onOpenClientsSheet() {
     ui.openClientsSheet(store.getState(), viewState);
   },
@@ -595,10 +550,35 @@ const actions = {
     return changed;
   },
 
-  onSelectClient(clientId) {
+  onSelectClient(clientId, shopId = null, { switchToList = false } = {}) {
     photoViewer?.close();
     resetSelectionPickMode();
     store.setActiveClient(clientId);
+    if (shopId) {
+      store.setActiveShop(shopId, clientId);
+    } else {
+      const state = store.getState();
+      const activeShop = store.getActiveShop(clientId);
+      const activeBadge = store.computeShopBadgeCount(
+        state,
+        clientId,
+        activeShop?.id,
+        viewState.photoCountsByKey
+      );
+      if (activeBadge === 0) {
+        const switcherData = store.buildClientSwitcherData(
+          state,
+          viewState.photoCountsByKey
+        );
+        const entry = switcherData.orderedClients.find((e) => e.client.id === clientId);
+        if (entry?.firstOpenShopId && entry.firstOpenShopId !== activeShop?.id) {
+          store.setActiveShop(entry.firstOpenShopId, clientId);
+        }
+      }
+    }
+    if (switchToList) {
+      viewState.activeTab = 'list';
+    }
     syncCatalogScopeFallback();
     refreshFrozenShopOrder();
     viewState.suggestionsOpen = false;
@@ -1245,8 +1225,8 @@ async function bootstrap() {
     closePhotoViewer: () => photoViewer?.close?.(),
     isSheetOpen: () => Boolean(ui?.isSheetOpen?.()),
     closeSheet: () => ui?.closeSheet?.(),
-    isDropdownOpen: () => Boolean(ui?.isHomeFilterOpen?.()),
-    closeDropdown: () => ui?.closeHomeFilter?.(),
+    isDropdownOpen: () => false,
+    closeDropdown: () => {},
     isPickModeOpen: () => Boolean(viewState.selectionPickMode),
     closePickMode: () => actions.onExitSelectionPickMode(),
   });

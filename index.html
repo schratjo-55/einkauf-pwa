@@ -28,48 +28,11 @@
       >
         <span id="header-client-dot" class="client-dot" aria-hidden="true"></span>
         <span id="header-client-name" class="client-switcher-name">Privat</span>
+        <span id="header-other-open-badge" class="client-switcher-badge" hidden></span>
         <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </button>
-
-      <div id="home-header-left" class="home-header-left" hidden>
-        <div id="home-client-filter-wrap" class="home-filter-wrap">
-          <button
-            type="button"
-            id="home-client-filter-btn"
-            class="client-switcher home-filter-btn"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            aria-controls="home-client-filter-menu"
-            aria-label="Personen filtern"
-          >
-            <span id="home-client-filter-label" class="client-switcher-name">Alle Personen</span>
-            <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
-          <div
-            id="home-client-filter-menu"
-            class="home-filter-menu"
-            role="menu"
-            aria-label="Personen anzeigen"
-            hidden
-          ></div>
-        </div>
-
-        <button
-          type="button"
-          id="home-add-client-btn"
-          class="home-header-add-btn"
-          aria-label="Neue Person hinzufügen"
-          title="Neue Person hinzufügen"
-        >
-          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>
-          </svg>
-        </button>
-      </div>
 
       <div class="header-actions">
         <button
@@ -168,27 +131,13 @@
         </button>
       </form>
 
-      <nav id="bottom-tabs" class="bottom-tabs" aria-label="Hauptnavigation">
-        <button
-          type="button"
-          id="tab-home"
-          class="tab-btn is-active"
-          data-tab="home"
-          aria-current="page"
-        >
-          <span class="tab-icon-wrap">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 10.5L12 3l9 7.5M5.5 9.5V20h4.5v-5.5h4V20h4.5V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </span>
-          <span class="tab-label">Übersicht</span>
-        </button>
-
+      <nav id="bottom-tabs" class="bottom-tabs is-two-tabs" aria-label="Hauptnavigation">
         <button
           type="button"
           id="tab-list"
-          class="tab-btn"
+          class="tab-btn is-active"
           data-tab="list"
+          aria-current="page"
         >
           <span class="tab-icon-wrap">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">

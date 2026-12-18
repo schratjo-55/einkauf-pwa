@@ -19,7 +19,7 @@ import {
   analyzeBulkClientsImport,
   analyzeBulkImport,
   applyDraftToCatalogSuggestion,
-  buildHomeOverviewData,
+  buildClientSwitcherData,
   canDecreaseQty,
   computeClientBadgeCount,
   computeShopBadgeCount,
@@ -635,12 +635,7 @@ export function createUI(actions) {
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
-    homeHeaderLeft: document.getElementById('home-header-left'),
-    homeClientFilterWrap: document.getElementById('home-client-filter-wrap'),
-    homeClientFilterBtn: document.getElementById('home-client-filter-btn'),
-    homeClientFilterLabel: document.getElementById('home-client-filter-label'),
-    homeClientFilterMenu: document.getElementById('home-client-filter-menu'),
-    homeAddClientBtn: document.getElementById('home-add-client-btn'),
+    headerOtherOpenBadge: document.getElementById('header-other-open-badge'),
     menuBtn: document.getElementById('menu-btn'),
     shopBar: document.getElementById('shop-bar'),
     updateBanner: document.getElementById('update-banner'),
@@ -657,7 +652,6 @@ export function createUI(actions) {
     cameraBtn: document.getElementById('camera-btn'),
     badgePhotos: document.getElementById('badge-photos'),
     bottomTabs: document.getElementById('bottom-tabs'),
-    tabHome: document.getElementById('tab-home'),
     tabList: document.getElementById('tab-list'),
     tabCatalog: document.getElementById('tab-catalog'),
     badgeList: document.getElementById('badge-list'),
@@ -669,119 +663,8 @@ export function createUI(actions) {
   let shopBarScrollLeft = 0;
   let completeArmedKey = null;
   let completeArmTimer = null;
-  let homeFilterOpen = false;
   let lastRenderedState = null;
   let lastRenderedViewState = null;
-
-  function closeHomeFilter() {
-    if (!homeFilterOpen) return;
-    homeFilterOpen = false;
-    if (dom.homeClientFilterMenu) {
-      dom.homeClientFilterMenu.hidden = true;
-      dom.homeClientFilterMenu.replaceChildren();
-    }
-    dom.homeClientFilterBtn?.setAttribute('aria-expanded', 'false');
-    actions.onOverlayStateChange?.();
-  }
-
-  function renderHomeFilterMenu(state, viewState = {}) {
-    if (!dom.homeClientFilterMenu || !state) return;
-    const prevListEl = dom.homeClientFilterMenu.querySelector('.home-filter-list');
-    const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
-
-    const allCards = buildHomeOverviewData(state, viewState.photoCountsByKey, {
-      includeHidden: true,
-    });
-    const hiddenCount = allCards.filter((c) => c.isHidden).length;
-    const openOnlyActive =
-      allCards.length > 0 &&
-      allCards.every((c) => (c.totalOpenCount > 0 ? !c.isHidden : c.isHidden)) &&
-      hiddenCount > 0;
-
-    const frag = document.createDocumentFragment();
-
-    const quickRow = el('div', 'home-filter-quick-row');
-    const allBtn = el(
-      'button',
-      hiddenCount === 0 ? 'home-filter-quick-btn is-active' : 'home-filter-quick-btn',
-      'Alle'
-    );
-    allBtn.type = 'button';
-    allBtn.addEventListener('click', () => {
-      actions.onApplyHomeFilterPreset('all');
-    });
-
-    const openOnlyBtn = el(
-      'button',
-      openOnlyActive ? 'home-filter-quick-btn is-active' : 'home-filter-quick-btn',
-      'Nur offene'
-    );
-    openOnlyBtn.type = 'button';
-    openOnlyBtn.addEventListener('click', () => {
-      actions.onApplyHomeFilterPreset('open_only');
-    });
-
-    quickRow.append(allBtn, openOnlyBtn);
-    frag.appendChild(quickRow);
-
-    const listWrap = el('div', 'home-filter-list');
-    for (const card of allCards) {
-      const isVisible = !card.isHidden;
-      const optBtn = el(
-        'button',
-        isVisible ? 'home-filter-option is-checked' : 'home-filter-option'
-      );
-      optBtn.type = 'button';
-      optBtn.setAttribute('role', 'menuitemcheckbox');
-      optBtn.setAttribute('aria-checked', String(isVisible));
-
-      const left = el('span', 'home-filter-option-left');
-      const box = el('span', isVisible ? 'home-filter-check is-checked' : 'home-filter-check');
-      if (isVisible) box.appendChild(ICONS.check());
-
-      const dot = el('span', 'client-dot client-dot-sm');
-      dot.style.backgroundColor = card.client.color;
-
-      left.append(box, dot, el('span', 'home-filter-name', card.client.name));
-
-      const countEl = el(
-        'span',
-        card.totalOpenCount > 0 ? 'home-filter-count has-open' : 'home-filter-count',
-        String(card.totalOpenCount)
-      );
-
-      optBtn.append(left, countEl);
-      optBtn.addEventListener('click', () => {
-        actions.onToggleHomeClientVisibility(card.client.id);
-      });
-      listWrap.appendChild(optBtn);
-    }
-
-    frag.appendChild(listWrap);
-
-    const footer = el('div', 'home-filter-footer');
-    const doneBtn = el('button', 'btn btn-primary btn-block home-filter-done-btn', 'Fertig');
-    doneBtn.type = 'button';
-    doneBtn.addEventListener('click', () => {
-      closeHomeFilter();
-    });
-    footer.appendChild(doneBtn);
-    frag.appendChild(footer);
-
-    dom.homeClientFilterMenu.replaceChildren(frag);
-    if (prevScrollTop > 0) {
-      listWrap.scrollTop = prevScrollTop;
-    }
-  }
-
-  function openHomeFilter() {
-    if (homeFilterOpen || !dom.homeClientFilterMenu || !lastRenderedState) return;
-    homeFilterOpen = true;
-    renderHomeFilterMenu(lastRenderedState, lastRenderedViewState || {});
-    dom.homeClientFilterMenu.hidden = false;
-    dom.homeClientFilterBtn?.setAttribute('aria-expanded', 'true');
-    actions.onOverlayStateChange?.();
-  }
 
   function clearCompleteArm() {
     if (completeArmTimer) {
@@ -793,28 +676,11 @@ export function createUI(actions) {
 
   // --- Persistente Event-Listener ---
 
-  dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientsSheet());
-  dom.homeClientFilterBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (homeFilterOpen) {
-      closeHomeFilter();
-    } else {
-      openHomeFilter();
-    }
-  });
-  dom.homeClientFilterMenu?.addEventListener('click', (e) => {
-    e.stopPropagation();
-  });
-  dom.homeAddClientBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeHomeFilter();
-    actions.onOpenNewClientFromHome();
-  });
+  dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientSwitcher());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
 
-  dom.tabHome?.addEventListener('click', () => actions.onSwitchTab('home'));
   dom.tabList.addEventListener('click', () => actions.onSwitchTab('list'));
   dom.tabCatalog.addEventListener('click', () => actions.onSwitchTab('catalog'));
 
@@ -843,22 +709,10 @@ export function createUI(actions) {
     }
   });
 
-  document.addEventListener('click', (e) => {
-    if (!homeFilterOpen || !dom.homeClientFilterWrap) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    const insideWrap =
-      path.includes(dom.homeClientFilterWrap) || dom.homeClientFilterWrap.contains(e.target);
-    if (!insideWrap) {
-      closeHomeFilter();
-    }
-  });
-
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!dom.sheetRoot.hidden) {
         closeSheet();
-      } else if (homeFilterOpen) {
-        closeHomeFilter();
       } else if (!dom.suggestionsPopover.hidden) {
         actions.onCloseSuggestions();
       }
@@ -1576,11 +1430,10 @@ export function createUI(actions) {
         : 'Foto-Zettel aufnehmen oder auswählen'
     );
 
-    const isHome = !isSimpleMode && viewState.activeTab === 'home';
-    const isList = viewState.activeTab === 'list' || (isSimpleMode && viewState.activeTab === 'home');
     const isCatalog = viewState.activeTab === 'catalog';
+    const isList = !isCatalog;
 
-    dom.appShell?.classList.toggle('is-home-tab', isHome);
+    dom.appShell?.classList.remove('is-home-tab');
 
     if (isSimpleMode) {
       if (dom.headerSimpleTitle) {
@@ -1588,54 +1441,38 @@ export function createUI(actions) {
         dom.headerSimpleTitle.textContent = isCatalog ? 'Auswahlliste' : 'Einkaufsliste';
       }
       dom.clientSwitcherBtn.hidden = true;
-      if (dom.homeHeaderLeft) dom.homeHeaderLeft.hidden = true;
-      if (dom.homeClientFilterWrap) dom.homeClientFilterWrap.hidden = true;
-      if (homeFilterOpen) closeHomeFilter();
+      if (dom.headerOtherOpenBadge) dom.headerOtherOpenBadge.hidden = true;
     } else {
       if (dom.headerSimpleTitle) dom.headerSimpleTitle.hidden = true;
-      dom.clientSwitcherBtn.hidden = isHome;
-      if (dom.homeHeaderLeft) dom.homeHeaderLeft.hidden = !isHome;
-      if (dom.homeClientFilterWrap) {
-        dom.homeClientFilterWrap.hidden = !isHome;
-      }
-      if (!isHome && homeFilterOpen) {
-        closeHomeFilter();
-      }
-      if (isHome && dom.homeClientFilterBtn && dom.homeClientFilterLabel) {
-        const clients = getAlphabeticalClients(state.clients || []);
-        const totalCount = clients.length;
-        const validIds = new Set(clients.map((c) => c.id));
-        const hiddenCount = (state.settings?.homeHiddenClientIds || []).filter((id) =>
-          validIds.has(id)
-        ).length;
-        const visibleCount = Math.max(0, totalCount - hiddenCount);
-        const isFiltered = hiddenCount > 0;
-
-        dom.homeClientFilterBtn.classList.toggle('is-filtered', isFiltered);
-        dom.homeClientFilterLabel.textContent = isFiltered
-          ? `Personen (${visibleCount}/${totalCount})`
-          : 'Alle Personen';
-
-        if (homeFilterOpen) {
-          renderHomeFilterMenu(state, viewState);
+      dom.clientSwitcherBtn.hidden = false;
+      if (dom.headerOtherOpenBadge) {
+        const switcherData = buildClientSwitcherData(state, viewState.photoCountsByKey);
+        const otherOpen = switcherData.otherOpenClientsCount;
+        if (complexity.hasMultiplePersons && otherOpen > 0) {
+          dom.headerOtherOpenBadge.hidden = false;
+          dom.headerOtherOpenBadge.textContent = `+${otherOpen}`;
+          dom.headerOtherOpenBadge.title =
+            otherOpen === 1
+              ? '1 weitere Person mit offenen Artikeln'
+              : `${otherOpen} weitere Personen mit offenen Artikeln`;
+        } else {
+          dom.headerOtherOpenBadge.hidden = true;
         }
       }
     }
 
-    dom.shopBar.hidden = isHome || isSimpleMode;
-    dom.quickInputForm.hidden = isHome;
+    dom.shopBar.hidden = isSimpleMode;
+    dom.quickInputForm.hidden = false;
     if (dom.bulkImportBtn) {
-      dom.bulkImportBtn.hidden = isHome;
+      dom.bulkImportBtn.hidden = false;
     }
 
     if (dom.inputIconAdd) dom.inputIconAdd.hidden = !isList;
     if (dom.inputIconSearch) dom.inputIconSearch.hidden = isList;
 
-    if (dom.tabHome) dom.tabHome.hidden = isSimpleMode;
-    dom.bottomTabs?.classList.toggle('is-two-tabs', isSimpleMode);
+    dom.bottomTabs?.classList.add('is-two-tabs');
 
     const tabs = [
-      [dom.tabHome, isHome],
       [dom.tabList, isList],
       [dom.tabCatalog, isCatalog],
     ];
@@ -2067,132 +1904,6 @@ export function createUI(actions) {
     attachSwipeGesture(li, rowEl, item);
 
     return li;
-  }
-
-  // --- Rendering: Startbildschirm („Übersicht“, Tab home, v19/v20) ---
-
-  function renderHomeView(state, viewState) {
-    const cards = buildHomeOverviewData(state, viewState.photoCountsByKey);
-    const totalClientsCount = Array.isArray(state.clients) ? state.clients.length : 0;
-    const isSingleClient = totalClientsCount === 1;
-
-    const view = el('div', 'home-view');
-    view.id = 'view-home';
-
-    if (cards.length === 0 && totalClientsCount > 0) {
-      const empty = el('section', 'empty-state home-filter-empty');
-      empty.append(
-        el('h2', 'empty-state-title', 'Alle Personen ausgeblendet'),
-        el(
-          'p',
-          'empty-state-desc',
-          'Wähle oben im Filter einzelne Personen aus oder blende wieder alle ein.'
-        )
-      );
-      const actWrap = el('div', 'empty-state-actions');
-      const showAllBtn = el('button', 'btn btn-primary', 'Alle wieder anzeigen');
-      showAllBtn.type = 'button';
-      showAllBtn.addEventListener('click', () => {
-        actions.onApplyHomeFilterPreset('all');
-      });
-      actWrap.appendChild(showAllBtn);
-      empty.appendChild(actWrap);
-      view.appendChild(empty);
-      dom.mainContent.replaceChildren(view);
-      return;
-    }
-
-    for (const card of cards) {
-      const section = el(
-        'section',
-        isSingleClient ? 'home-client-card is-single-client' : 'home-client-card'
-      );
-
-      const header = el('div', 'home-client-header');
-      const titleLeft = el('div', 'home-client-title-wrap');
-      const dot = el('span', 'client-dot');
-      dot.style.backgroundColor = card.client.color;
-      titleLeft.append(dot, el('h2', 'home-client-name', card.client.name));
-
-      const statusText = el(
-        'span',
-        card.totalOpenCount > 0 ? 'home-client-status has-open' : 'home-client-status is-done',
-        card.totalOpenCount > 0 ? `${card.totalOpenCount} offen` : 'Alles erledigt'
-      );
-      header.append(titleLeft, statusText);
-      section.appendChild(header);
-
-      const openShops = card.shops.filter((entry) => entry.hasOpen);
-      const emptyShops = card.shops.filter((entry) => !entry.hasOpen);
-
-      if (openShops.length > 0) {
-        const grid = el('div', 'home-shop-grid');
-        for (const entry of openShops) {
-          const tileClasses = ['home-shop-tile', 'has-open'];
-          if (entry.isActive) tileClasses.push('is-current');
-
-          const tile = el('button', tileClasses.join(' '));
-          tile.type = 'button';
-          tile.dataset.clientId = card.client.id;
-          tile.dataset.shopId = entry.shop.id;
-
-          tile.appendChild(el('span', 'home-shop-tile-name', entry.shop.name));
-
-          const meta = el('div', 'home-shop-tile-meta');
-          if (entry.photoCount > 0) {
-            const photoInd = el('span', 'home-tile-photo-ind');
-            photoInd.setAttribute(
-              'title',
-              entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
-            );
-            photoInd.setAttribute(
-              'aria-label',
-              entry.photoCount === 1 ? '1 Foto-Zettel' : `${entry.photoCount} Foto-Zettel`
-            );
-            photoInd.appendChild(ICONS.camera());
-            meta.appendChild(photoInd);
-          }
-
-          meta.appendChild(el('span', 'home-tile-count', String(entry.badgeCount)));
-          tile.appendChild(meta);
-          tile.addEventListener('click', () => {
-            actions.onOpenShopFromHome(card.client.id, entry.shop.id);
-          });
-          grid.appendChild(tile);
-        }
-        section.appendChild(grid);
-      }
-
-      const emptyStrip = el('div', 'home-empty-shops');
-      for (const entry of emptyShops) {
-        const chipClasses = ['home-shop-chip'];
-        if (entry.isActive) chipClasses.push('is-current');
-        const chip = el('button', chipClasses.join(' '), entry.shop.name);
-        chip.type = 'button';
-        chip.dataset.clientId = card.client.id;
-        chip.dataset.shopId = entry.shop.id;
-        chip.addEventListener('click', () => {
-          actions.onOpenShopFromHome(card.client.id, entry.shop.id);
-        });
-        emptyStrip.appendChild(chip);
-      }
-
-      const addShopChip = el('button', 'home-shop-chip home-add-shop-chip');
-      addShopChip.type = 'button';
-      addShopChip.dataset.clientId = card.client.id;
-      addShopChip.setAttribute('aria-label', `Geschäft für ${card.client.name} hinzufügen`);
-      addShopChip.setAttribute('title', `Geschäft für ${card.client.name} hinzufügen`);
-      addShopChip.appendChild(ICONS.plus());
-      addShopChip.addEventListener('click', () => {
-        actions.onOpenAddShopForClientFromHome(card.client.id);
-      });
-      emptyStrip.appendChild(addShopChip);
-      section.appendChild(emptyStrip);
-
-      view.appendChild(section);
-    }
-
-    dom.mainContent.replaceChildren(view);
   }
 
   // --- Rendering: Einkaufsliste (Tab list) ---
@@ -3472,6 +3183,123 @@ export function createUI(actions) {
       });
 
       body.appendChild(form);
+    });
+  }
+
+  // --- Bottom-Sheet: Smarter Personen-Umschalter (Offene zuerst + Geschäfts-Vorschau, v28) ---
+
+  function openClientSwitcherSheet(state, viewState = {}) {
+    openSheet('Person wechseln', (body, close, _onClose, onRefresh) => {
+      const wrap = el('div', 'switcher-list');
+
+      function renderSwitcher(curState, curViewState = {}) {
+        const data = buildClientSwitcherData(curState, curViewState.photoCountsByKey);
+        wrap.replaceChildren();
+
+        const hasOpenGroup = data.openClients.length > 0;
+        const hasDoneGroup = data.doneClients.length > 0;
+        const showHeaders = hasOpenGroup && hasDoneGroup;
+
+        function buildCard(entry) {
+          const cardClasses = ['switcher-client-card'];
+          if (entry.isActive) cardClasses.push('is-active');
+          if (entry.hasOpen) {
+            cardClasses.push('has-open');
+          } else {
+            cardClasses.push('is-empty');
+          }
+
+          const card = el('div', cardClasses.join(' '));
+
+          const mainBtn = el('button', 'switcher-client-main');
+          mainBtn.type = 'button';
+
+          const left = el('span', 'switcher-client-left');
+          const dot = el('span', 'client-dot');
+          dot.style.backgroundColor = entry.client.color;
+          const nameEl = el('span', 'switcher-client-name', entry.client.name);
+          left.append(dot, nameEl);
+
+          if (entry.isActive) {
+            left.appendChild(el('span', 'switcher-active-pill', 'Aktiv'));
+          }
+
+          const right = el('span', 'switcher-client-right');
+          if (entry.hasOpen) {
+            if (entry.totalPhotoCount > 0) {
+              const pInd = el('span', 'switcher-photo-ind');
+              pInd.setAttribute(
+                'title',
+                entry.totalPhotoCount === 1
+                  ? '1 Foto-Zettel'
+                  : `${entry.totalPhotoCount} Foto-Zettel`
+              );
+              pInd.appendChild(ICONS.camera());
+              right.appendChild(pInd);
+            }
+            right.appendChild(
+              el('span', 'switcher-open-badge', String(entry.totalOpenCount))
+            );
+          } else {
+            right.appendChild(el('span', 'switcher-done-label', 'Erledigt'));
+          }
+
+          mainBtn.append(left, right);
+          mainBtn.addEventListener('click', () => {
+            actions.onSelectClient(entry.client.id);
+            close();
+          });
+          card.appendChild(mainBtn);
+
+          if (entry.openShops.length > 0) {
+            const shopsRow = el('div', 'switcher-client-shops');
+            for (const s of entry.openShops) {
+              const pill = el('button', 'switcher-shop-pill');
+              pill.type = 'button';
+              pill.append(
+                el('span', 'switcher-shop-pill-name', s.shop.name),
+                el('span', 'switcher-shop-pill-count', String(s.badgeCount))
+              );
+              pill.addEventListener('click', () => {
+                actions.onSelectClient(entry.client.id, s.shop.id, { switchToList: true });
+                close();
+              });
+              shopsRow.appendChild(pill);
+            }
+            card.appendChild(shopsRow);
+          }
+
+          return card;
+        }
+
+        if (hasOpenGroup) {
+          if (showHeaders) {
+            wrap.appendChild(el('div', 'switcher-section-label has-open', 'Offene Einkäufe'));
+          }
+          for (const entry of data.openClients) {
+            wrap.appendChild(buildCard(entry));
+          }
+        }
+
+        if (hasDoneGroup) {
+          if (showHeaders) {
+            wrap.appendChild(el('div', 'switcher-section-label', 'Alles erledigt'));
+          }
+          for (const entry of data.doneClients) {
+            wrap.appendChild(buildCard(entry));
+          }
+        }
+      }
+
+      const manageBtn = el('button', 'btn btn-secondary btn-block switcher-manage-btn', 'Personen verwalten …');
+      manageBtn.type = 'button';
+      manageBtn.addEventListener('click', () => {
+        actions.onOpenClientsSheet();
+      });
+
+      body.append(wrap, el('div', 'divider'), manageBtn);
+      renderSwitcher(state, viewState);
+      onRefresh((nextState, nextViewState) => renderSwitcher(nextState, nextViewState));
     });
   }
 
@@ -5378,8 +5206,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v24`
-          : `Speicher: ${persistLabel} · v24`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v28`
+          : `Speicher: ${persistLabel} · v28`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -5391,20 +5219,14 @@ export function createUI(actions) {
     lastRenderedViewState = viewState;
     renderChrome(state, viewState);
     const { isSimpleMode } = getUiComplexityState(state);
-    if (!isSimpleMode && viewState.activeTab === 'home') {
-      dom.suggestionsPopover.hidden = true;
-      dom.suggestionsPopover.replaceChildren();
-      renderHomeView(state, viewState);
+    if (!isSimpleMode) {
+      renderShopBar(state, viewState);
+    }
+    renderSuggestions(state, viewState);
+    if (viewState.activeTab === 'catalog') {
+      renderCatalogView(state, viewState);
     } else {
-      if (!isSimpleMode) {
-        renderShopBar(state, viewState);
-      }
-      renderSuggestions(state, viewState);
-      if (viewState.activeTab === 'list' || (isSimpleMode && viewState.activeTab === 'home')) {
-        renderShoppingList(state);
-      } else {
-        renderCatalogView(state, viewState);
-      }
+      renderShoppingList(state);
     }
     if (!dom.sheetRoot.hidden && typeof activeSheetRefresh === 'function') {
       activeSheetRefresh(state, viewState);
@@ -5412,17 +5234,16 @@ export function createUI(actions) {
   }
 
   function renderSearchOnly(state, viewState) {
-    if (viewState.activeTab === 'home') return;
     syncSearchControls(viewState);
-    if (viewState.activeTab === 'list') {
-      renderSuggestions(state, viewState);
-    } else {
+    if (viewState.activeTab === 'catalog') {
       const resultsEl = dom.mainContent.querySelector('[data-catalog-results="true"]');
       if (resultsEl) {
         renderCatalogResultsInto(resultsEl, state, viewState);
       } else {
         renderCatalogView(state, viewState);
       }
+    } else {
+      renderSuggestions(state, viewState);
     }
   }
 
@@ -5436,8 +5257,7 @@ export function createUI(actions) {
     hideUpdateBanner,
     closeSheet,
     isSheetOpen: () => !dom.sheetRoot.hidden,
-    closeHomeFilter,
-    isHomeFilterOpen: () => homeFilterOpen,
+    openClientSwitcherSheet,
     openClientsSheet,
     openShopsSheet,
     openCategoriesSheet,

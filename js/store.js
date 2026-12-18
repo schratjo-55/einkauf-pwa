@@ -1182,8 +1182,103 @@ export function getUiComplexityState(appState = state) {
   };
 }
 
-export function resolveInitialTab(appState = state) {
-  return getUiComplexityState(appState).isSimpleMode ? 'list' : 'home';
+export function resolveInitialTab() {
+  return 'list';
+}
+
+/**
+ * View-Model für den smarten Personen-Umschalter im Header (v28):
+ * - Personen mit offenen Artikeln/Foto-Zetteln stehen immer oben (absteigend nach Offen-Anzahl,
+ *   alphabetischer Tie-Breaker), inkl. kompakter Liste ihrer offenen Geschäfte.
+ * - Personen ohne offene Posten folgen alphabetisch darunter.
+ * - Berechnet zusätzlich, wie viele andere Personen noch offene Posten haben (Header-Badge).
+ */
+export function buildClientSwitcherData(appState = state, photoCountsByKey) {
+  if (!appState || !Array.isArray(appState.clients)) {
+    return {
+      openClients: [],
+      doneClients: [],
+      orderedClients: [],
+      otherOpenClientsCount: 0,
+      otherOpenItemsCount: 0,
+    };
+  }
+  const activeClientId = appState.activeClientId || appState.clients[0]?.id;
+  const enriched = appState.clients.map((client) => {
+    const rawShops = Array.isArray(client.shops) ? client.shops : [];
+    const list = Array.isArray(appState.shoppingLists?.[client.id])
+      ? appState.shoppingLists[client.id]
+      : [];
+
+    const openByShop = {};
+    for (const item of list) {
+      if (item && item.status === 'open') {
+        const sid = item.shopId || DEFAULT_SHOP_ID;
+        openByShop[sid] = (openByShop[sid] || 0) + 1;
+      }
+    }
+
+    const badgeCountByShopId = {};
+    const photoByShop = {};
+    for (const shop of rawShops) {
+      const openCount = openByShop[shop.id] || 0;
+      const photoCount = getPhotoCountFromMap(photoCountsByKey, client.id, shop.id);
+      photoByShop[shop.id] = photoCount;
+      badgeCountByShopId[shop.id] = openCount + photoCount;
+    }
+
+    const orderedShops = getOrderedShopsForBar(rawShops, badgeCountByShopId, 'list');
+    const openShops = orderedShops
+      .map((shop) => {
+        const openCount = openByShop[shop.id] || 0;
+        const photoCount = photoByShop[shop.id] || 0;
+        const badgeCount = openCount + photoCount;
+        return { shop, openCount, photoCount, badgeCount };
+      })
+      .filter((entry) => entry.badgeCount > 0);
+
+    const totalOpenCount = computeClientBadgeCount(appState, client.id, photoCountsByKey);
+    const totalPhotoCount = openShops.reduce((sum, s) => sum + s.photoCount, 0);
+
+    return {
+      client,
+      isActive: client.id === activeClientId,
+      totalOpenCount,
+      totalPhotoCount,
+      hasOpen: totalOpenCount > 0,
+      openShops,
+      firstOpenShopId: openShops[0]?.shop?.id || null,
+    };
+  });
+
+  const byNameDe = (a, b) =>
+    String(a.client?.name ?? '').localeCompare(String(b.client?.name ?? ''), 'de', {
+      sensitivity: 'base',
+      numeric: true,
+    });
+
+  const openClients = enriched
+    .filter((entry) => entry.hasOpen)
+    .sort((a, b) => {
+      if (b.totalOpenCount !== a.totalOpenCount) {
+        return b.totalOpenCount - a.totalOpenCount;
+      }
+      return byNameDe(a, b);
+    });
+
+  const doneClients = enriched.filter((entry) => !entry.hasOpen).sort(byNameDe);
+
+  const otherOpen = openClients.filter((entry) => !entry.isActive);
+  const otherOpenClientsCount = otherOpen.length;
+  const otherOpenItemsCount = otherOpen.reduce((sum, e) => sum + e.totalOpenCount, 0);
+
+  return {
+    openClients,
+    doneClients,
+    orderedClients: [...openClients, ...doneClients],
+    otherOpenClientsCount,
+    otherOpenItemsCount,
+  };
 }
 
 /**
