@@ -942,8 +942,11 @@ const actions = {
 
   onRunBulkImport(rawText, target) {
     const res = store.importBulkEntries(rawText, target);
-    if (!res || res.importedCount === 0) {
-      ui.showSnackbar('Keine neuen Artikel zum Importieren gefunden.', {
+    const createdClientCount = Array.isArray(res?.createdClients)
+      ? res.createdClients.length
+      : 0;
+    if (!res || (res.importedCount === 0 && createdClientCount === 0)) {
+      ui.showSnackbar('Keine neuen Artikel oder Personen zum Importieren gefunden.', {
         durationMs: 2600,
       });
       return;
@@ -951,27 +954,79 @@ const actions = {
     syncCatalogScopeFallback();
     refreshFrozenShopOrder();
     renderApp();
+
+    let message = '';
+    if (res.importedCount === 0 && createdClientCount > 0) {
+      message =
+        createdClientCount === 1
+          ? `Person „${res.createdClients[0]}“ angelegt`
+          : `${createdClientCount} neue Personen angelegt`;
+    } else {
+      const baseLabel =
+        res.importedCount === 1 ? '1 Artikel' : `${res.importedCount} Artikel`;
+      const clientSuffix =
+        res.hasClientSections && res.affectedClientCount > 1
+          ? ` für ${res.affectedClientCount} Personen`
+          : '';
+      const shopSuffix =
+        res.hasShopSections && res.affectedShopCount > 1
+          ? ` in ${res.affectedShopCount} Geschäfte`
+          : '';
+      const extraParts = [];
+      if (createdClientCount > 0) {
+        extraParts.push(
+          createdClientCount === 1
+            ? `neue Person: ${res.createdClients[0]}`
+            : `${createdClientCount} neue Personen`
+        );
+      }
+      if (Array.isArray(res.createdShops) && res.createdShops.length > 0) {
+        extraParts.push(
+          res.createdShops.length === 1
+            ? `neues Geschäft: ${res.createdShops[0]}`
+            : `${res.createdShops.length} neue Geschäfte`
+        );
+      }
+      if (res.skippedCount > 0) {
+        extraParts.push(`${res.skippedCount} übersprungen`);
+      }
+      const extraSuffix = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
+      message = `${baseLabel}${clientSuffix}${shopSuffix} importiert${extraSuffix}`;
+    }
+
+    ui.showSnackbar(message, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => {
+        if (res.snapshot) {
+          store.restoreCatalogSnapshot(res.snapshot);
+          syncCatalogScopeFallback();
+          refreshFrozenShopOrder();
+          renderApp();
+        }
+      },
+    });
+  },
+
+  onRunBulkClientsImport(rawText) {
+    const res = store.importBulkClients(rawText);
+    if (!res || res.createdClients.length === 0) {
+      ui.showSnackbar('Keine neuen Personen zum Anlegen gefunden.', {
+        durationMs: 2600,
+      });
+      return;
+    }
+    syncCatalogScopeFallback();
+    refreshFrozenShopOrder();
+    renderApp();
+    const cnt = res.createdClients.length;
     const baseLabel =
-      res.importedCount === 1
-        ? '1 Artikel'
-        : `${res.importedCount} Artikel`;
-    const shopSuffix =
-      res.hasShopSections && res.affectedShopCount > 1
-        ? ` in ${res.affectedShopCount} Geschäfte`
-        : '';
-    const extraParts = [];
-    if (Array.isArray(res.createdShops) && res.createdShops.length > 0) {
-      extraParts.push(
-        res.createdShops.length === 1
-          ? `neues Geschäft: ${res.createdShops[0]}`
-          : `${res.createdShops.length} neue Geschäfte`
-      );
-    }
-    if (res.skippedCount > 0) {
-      extraParts.push(`${res.skippedCount} übersprungen`);
-    }
-    const extraSuffix = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
-    ui.showSnackbar(`${baseLabel}${shopSuffix} importiert${extraSuffix}`, {
+      cnt === 1
+        ? `Person „${res.createdClients[0]}“ angelegt`
+        : `${cnt} Personen angelegt`;
+    const skipSuffix =
+      res.skippedCount > 0 ? ` (${res.skippedCount} bereits vorhanden)` : '';
+    ui.showSnackbar(`${baseLabel}${skipSuffix}`, {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
       onUndo: () => {

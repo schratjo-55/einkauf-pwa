@@ -16,6 +16,7 @@ import {
   DEFAULT_SHOP_ID,
   SHOP_SUGGESTIONS,
   UNITS,
+  analyzeBulkClientsImport,
   analyzeBulkImport,
   applyDraftToCatalogSuggestion,
   buildHomeOverviewData,
@@ -3642,6 +3643,14 @@ export function createUI(actions) {
       submitBtn.type = 'submit';
       form.appendChild(submitBtn);
 
+      const bulkClientsBtn = el('button', 'btn btn-secondary btn-block bulk-clients-trigger-btn');
+      bulkClientsBtn.type = 'button';
+      bulkClientsBtn.append(ICONS.clipboard(), el('span', '', 'Mehrere Personen aus Liste einfügen'));
+      bulkClientsBtn.addEventListener('click', () => {
+        openBulkClientsImportSheet(state, viewState, options);
+      });
+      form.appendChild(bulkClientsBtn);
+
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         const name = nameInput.value.trim();
@@ -3660,6 +3669,128 @@ export function createUI(actions) {
         });
       }
     });
+  }
+
+  function openBulkClientsImportSheet(state, viewState = {}, parentOptions = {}) {
+    openSheet(
+      'Personen aus Liste einfügen',
+      (body, close) => {
+        const form = el('form', 'sheet-sticky-form');
+
+        const textField = el('div', 'form-field');
+        const labelRow = el('div', 'bulk-label-row');
+        const textLabel = el('label', 'form-label', 'Namen (eine Person pro Zeile oder mit Komma)');
+        textLabel.setAttribute('for', 'bulk-clients-textarea');
+
+        const pasteBtn = el('button', 'bulk-paste-btn');
+        pasteBtn.type = 'button';
+        pasteBtn.append(ICONS.clipboard(), el('span', '', 'Einfügen'));
+        pasteBtn.setAttribute('aria-label', 'Aus Zwischenablage einfügen');
+        pasteBtn.addEventListener('click', async () => {
+          if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+            showSnackbar('Zwischenablage wird in diesem Browser nicht unterstützt.', {
+              durationMs: 2800,
+            });
+            return;
+          }
+          try {
+            const clipText = await navigator.clipboard.readText();
+            const trimmed = String(clipText ?? '').trim();
+            if (!trimmed) {
+              showSnackbar('Zwischenablage ist leer.', { durationMs: 2200 });
+              return;
+            }
+            if (textarea.value.trim().length > 0) {
+              textarea.value = `${textarea.value.replace(/\s+$/, '')}\n${trimmed}`;
+            } else {
+              textarea.value = trimmed;
+            }
+            updatePreview();
+            textarea.focus();
+          } catch {
+            showSnackbar('Zwischenablage-Zugriff verweigert – bitte manuell einfügen.', {
+              durationMs: 3200,
+            });
+          }
+        });
+
+        labelRow.append(textLabel, pasteBtn);
+        textField.appendChild(labelRow);
+
+        const textarea = el('textarea', 'form-textarea');
+        textarea.id = 'bulk-clients-textarea';
+        textarea.placeholder = 'Frau Huber\nHerr Maier\nOma\nFamilie Berger';
+        textarea.setAttribute('aria-label', 'Personenliste zum Anlegen');
+        textField.appendChild(textarea);
+        form.appendChild(textField);
+
+        const statsEl = el('div', 'bulk-stats', 'Noch keine Namen eingegeben.');
+        const previewWrap = el('div', 'bulk-preview-list');
+        form.append(statsEl, previewWrap);
+
+        const footer = el('div', 'sheet-sticky-footer');
+        const importBtn = el('button', 'btn btn-primary btn-block', 'Namen eingeben');
+        importBtn.type = 'submit';
+        importBtn.disabled = true;
+        footer.appendChild(importBtn);
+        form.appendChild(footer);
+
+        function updatePreview() {
+          const analysis = analyzeBulkClientsImport(textarea.value, state);
+          previewWrap.replaceChildren();
+
+          if (analysis.newCount === 0 && analysis.existingCount === 0) {
+            statsEl.className = 'bulk-stats';
+            statsEl.textContent = 'Noch keine Namen eingegeben.';
+            importBtn.disabled = true;
+            importBtn.textContent = 'Namen eingeben';
+            return;
+          }
+
+          statsEl.className = analysis.newCount > 0 ? 'bulk-stats has-new' : 'bulk-stats';
+          const newWord =
+            analysis.newCount === 1 ? 'neue Person wird' : 'neue Personen werden';
+          const dupHint =
+            analysis.existingCount > 0
+              ? `, ${analysis.existingCount} bereits vorhanden`
+              : '';
+          statsEl.textContent = `${analysis.newCount} ${newWord} angelegt${dupHint}`;
+
+          for (const entry of analysis.toCreate.slice(0, 12)) {
+            const chip = el('span', 'bulk-preview-chip bulk-client-chip is-new-client');
+            const dot = el('span', 'bulk-client-dot');
+            dot.style.backgroundColor = entry.color;
+            chip.append(dot, el('span', '', entry.name));
+            previewWrap.appendChild(chip);
+          }
+          if (analysis.toCreate.length > 12) {
+            previewWrap.appendChild(
+              el('span', 'bulk-preview-chip', `+${analysis.toCreate.length - 12} weitere`)
+            );
+          }
+
+          importBtn.disabled = analysis.newCount === 0;
+          importBtn.textContent =
+            analysis.newCount === 0
+              ? 'Alle Personen bereits vorhanden'
+              : analysis.newCount === 1
+                ? '1 Person anlegen'
+                : `${analysis.newCount} Personen anlegen`;
+        }
+
+        textarea.addEventListener('input', updatePreview);
+
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          actions.onRunBulkClientsImport(textarea.value, parentOptions);
+          close();
+        });
+
+        body.appendChild(form);
+        requestAnimationFrame(() => textarea.focus());
+      },
+      { stickyFooter: true }
+    );
   }
 
   function openEditClientSheet(client, canDelete, parentOptions = {}) {
@@ -4542,7 +4673,7 @@ export function createUI(actions) {
         const textarea = el('textarea', 'form-textarea');
         textarea.id = 'bulk-import-textarea';
         textarea.placeholder =
-          '# Billa Plus\n2x Vollmilch (bio)\n300 g Beinschinken\n# Spar\n10x Vollkornspitz';
+          '@ Frau Huber\n# Billa Plus\n2x Vollmilch (bio)\n300 g Beinschinken (In Bedienung)\n# Spar\n10x Vollkornspitz';
         textarea.setAttribute('aria-label', 'Artikelliste zum Importieren');
         textField.appendChild(textarea);
         form.appendChild(textField);
@@ -4582,14 +4713,37 @@ export function createUI(actions) {
           const activeMeta = ctx.metaById[target] || ctx.metaById.base_catalog;
           previewWrap.replaceChildren();
 
+          const hasClients = analysis.hasClientSections && target !== 'base_catalog';
+          const hasShops = analysis.hasShopSections && target !== 'base_catalog';
+          const activeClientGroups = (analysis.clientGroups || []).filter(
+            (g) => g.newCount > 0 || g.isNewClient
+          );
           const activeShopGroups = (analysis.shopGroups || []).filter(
             (g) => g.newCount > 0
           );
-          if (analysis.hasShopSections && target !== 'base_catalog') {
-            const count = analysis.shopGroups.length;
-            const shopWord = count === 1 ? 'Geschäft' : 'Geschäfte';
+
+          if ((hasClients || hasShops) && target !== 'base_catalog') {
             const modeWord = target === 'shopping_list' ? 'Einkaufsliste' : 'Auswahlliste';
-            targetContextHint.textContent = `Ziel: ${modeWord} · ${activeClient.name} · ${count} ${shopWord} per # erkannt`;
+            const parts = [`Ziel: ${modeWord}`];
+            if (hasClients) {
+              const cGroups = analysis.clientGroups || [];
+              if (cGroups.length === 1) {
+                parts.push(
+                  cGroups[0].isNewClient
+                    ? `${cGroups[0].clientName} (neu)`
+                    : cGroups[0].clientName
+                );
+              } else {
+                parts.push(`${cGroups.length} Personen per @ erkannt`);
+              }
+            } else {
+              parts.push(activeClient.name);
+            }
+            if (hasShops) {
+              const sCnt = analysis.shopGroups.length;
+              parts.push(`${sCnt} ${sCnt === 1 ? 'Geschäft' : 'Geschäfte'} per #`);
+            }
+            targetContextHint.textContent = parts.join(' · ');
           } else {
             targetContextHint.textContent =
               target === 'base_catalog'
@@ -4597,27 +4751,56 @@ export function createUI(actions) {
                 : `Ziel: ${activeMeta.contextLabel}`;
           }
 
-          if (analysis.newCount === 0 && analysis.existingCount === 0) {
+          const hasActionable =
+            analysis.newCount > 0 || (hasClients && analysis.newClientNames.length > 0);
+
+          if (!hasActionable && analysis.existingCount === 0) {
             statsEl.className = 'bulk-stats';
             statsEl.textContent = 'Noch keine Artikel eingegeben.';
             importBtn.disabled = true;
-            importBtn.textContent = `Artikel eingeben`;
+            importBtn.textContent = 'Artikel eingeben';
             return;
           }
 
-          statsEl.className = analysis.newCount > 0 ? 'bulk-stats has-new' : 'bulk-stats';
-          if (analysis.hasShopSections && target !== 'base_catalog') {
-            const shopCnt = activeShopGroups.length || analysis.shopGroups.length;
-            const shopWord = shopCnt === 1 ? 'Geschäft' : 'Geschäften';
-            const newShopsHint =
-              analysis.newShopNames.length > 0
-                ? ` · neu angelegt: ${analysis.newShopNames.join(', ')}`
-                : '';
+          statsEl.className = hasActionable ? 'bulk-stats has-new' : 'bulk-stats';
+          if (analysis.newCount === 0 && hasClients && analysis.newClientNames.length > 0) {
+            const cWord =
+              analysis.newClientNames.length === 1
+                ? 'neue Person wird'
+                : 'neue Personen werden';
+            statsEl.textContent = `${analysis.newClientNames.length} ${cWord} angelegt: ${analysis.newClientNames.join(', ')}`;
+          } else if (hasClients || hasShops) {
+            const parts = [];
+            if (hasClients) {
+              const cGroups = activeClientGroups.length > 0 ? activeClientGroups : analysis.clientGroups;
+              if (cGroups.length === 1) {
+                parts.push(
+                  `${analysis.newCount} Artikel für ${cGroups[0].clientName}${cGroups[0].isNewClient ? ' (neu)' : ''}`
+                );
+              } else {
+                parts.push(`${analysis.newCount} Artikel für ${cGroups.length} Personen`);
+              }
+              if (analysis.newClientNames.length > 0 && cGroups.length > 1) {
+                parts.push(`neu: ${analysis.newClientNames.join(', ')}`);
+              }
+            } else {
+              const shopCnt = activeShopGroups.length || analysis.shopGroups.length;
+              parts.push(
+                `${analysis.newCount} Artikel in ${shopCnt} ${shopCnt === 1 ? 'Geschäft' : 'Geschäften'}`
+              );
+            }
+            if (hasShops && hasClients) {
+              const shopCnt = activeShopGroups.length || analysis.shopGroups.length;
+              parts.push(`${shopCnt} ${shopCnt === 1 ? 'Geschäft' : 'Geschäfte'}`);
+            }
+            if (analysis.newShopNames.length > 0) {
+              parts.push(`neue Geschäfte: ${analysis.newShopNames.join(', ')}`);
+            }
             const dupHint =
               analysis.existingCount > 0
                 ? `, ${analysis.existingCount} bereits vorhanden`
                 : '';
-            statsEl.textContent = `${analysis.newCount} Artikel in ${shopCnt} ${shopWord}${newShopsHint}${dupHint}`;
+            statsEl.textContent = `${parts.join(' · ')}${dupHint}`;
           } else if (target === 'shop_selection' || target === 'client_selection') {
             const detailParts = [];
             if (analysis.reusedCatalogCount > 0) {
@@ -4633,21 +4816,36 @@ export function createUI(actions) {
             statsEl.textContent = `${analysis.newCount} ${newWord} importiert, ${analysis.existingCount} bereits vorhanden`;
           }
 
-          if (analysis.hasShopSections && target !== 'base_catalog') {
+          if (hasClients) {
+            for (const cg of analysis.clientGroups) {
+              const newTag = cg.isNewClient ? ' · neu' : '';
+              const countTag = cg.newCount > 0 ? `: ${cg.newCount}` : '';
+              const chipCls = cg.isNewClient
+                ? 'bulk-preview-chip bulk-client-chip is-new-client'
+                : 'bulk-preview-chip bulk-client-chip';
+              previewWrap.appendChild(
+                el('span', chipCls, `@ ${cg.clientName}${countTag}${newTag}`)
+              );
+            }
+          }
+
+          if (hasShops) {
+            const multiClient = hasClients && analysis.clientGroups.length > 1;
             for (const g of analysis.shopGroups) {
               if (g.newCount <= 0 && g.existingCount <= 0) continue;
               const newTag = g.isNewShop && g.newCount > 0 ? ' · neu' : '';
+              const prefix = multiClient ? `${g.clientName} / ` : '';
               const chipCls =
                 g.isNewShop && g.newCount > 0
                   ? 'bulk-preview-chip bulk-shop-chip is-new-shop'
                   : 'bulk-preview-chip bulk-shop-chip';
               previewWrap.appendChild(
-                el('span', chipCls, `${g.shopName}: ${g.newCount}${newTag}`)
+                el('span', chipCls, `${prefix}${g.shopName}: ${g.newCount}${newTag}`)
               );
             }
           }
 
-          const maxItemChips = analysis.hasShopSections && target !== 'base_catalog' ? 5 : 8;
+          const maxItemChips = hasClients || hasShops ? 5 : 8;
           for (const item of analysis.toImport.slice(0, maxItemChips)) {
             const catShort = CATEGORY_MAP[item.category]?.shortLabel || 'Sonstiges';
             const qtyPrefix =
@@ -4664,10 +4862,28 @@ export function createUI(actions) {
             );
           }
 
-          importBtn.disabled = analysis.newCount === 0;
-          if (analysis.newCount === 0) {
+          importBtn.disabled = !hasActionable;
+          if (!hasActionable) {
             importBtn.textContent = `Keine neuen Artikel für ${activeMeta.submitTarget}`;
-          } else if (analysis.hasShopSections && target !== 'base_catalog') {
+          } else if (analysis.newCount === 0 && hasClients && analysis.newClientNames.length > 0) {
+            importBtn.textContent =
+              analysis.newClientNames.length === 1
+                ? `Person „${analysis.newClientNames[0]}“ anlegen`
+                : `${analysis.newClientNames.length} Personen anlegen`;
+          } else if (hasClients) {
+            if (activeClientGroups.length === 1) {
+              const cName = activeClientGroups[0].clientName;
+              const shopPart =
+                hasShops && activeShopGroups.length > 1
+                  ? ` (${activeShopGroups.length} Geschäfte)`
+                  : hasShops && activeShopGroups.length === 1
+                    ? ` / ${activeShopGroups[0].shopName}`
+                    : '';
+              importBtn.textContent = `${analysis.newCount} Artikel → ${cName}${shopPart}`;
+            } else {
+              importBtn.textContent = `${analysis.newCount} Artikel → ${activeClientGroups.length} Personen`;
+            }
+          } else if (hasShops) {
             if (activeShopGroups.length === 1) {
               const modeWord = target === 'shopping_list' ? 'Einkaufsliste' : 'Auswahlliste';
               importBtn.textContent = `${analysis.newCount} Artikel → ${modeWord} „${activeShopGroups[0].shopName}“`;
