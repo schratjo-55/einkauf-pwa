@@ -10,6 +10,7 @@ import {
   categorizeItem,
   compareDeAT,
   detectCategory,
+  hasServiceCounterSignal,
   isValidCategory,
   mergeVisibleCategoryOrder,
   normalizeCategoryOrder,
@@ -721,7 +722,7 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
     : null;
   const resolvedCategory = isValidCategory(payload.category)
     ? payload.category
-    : categorizeItem(cleanName, learnedCategories);
+    : categorizeItem(cleanName, learnedCategories, cleanNote);
 
   const normTarget = normalizeItemName(cleanName);
   const existing = list.find((item) => {
@@ -4653,12 +4654,15 @@ export function extractQuickSearchDraft(rawQuery) {
  */
 export function applyDraftToCatalogSuggestion(catalogItem, draft = null) {
   if (!catalogItem) return null;
+  const resolvedNote = draft?.hasExplicitNote ? draft.note : catalogItem.note || '';
   return {
     name: catalogItem.name,
     qty: draft?.hasExplicitQty ? draft.qty : catalogItem.defaultQty || 1,
     unit: draft?.hasExplicitUnit ? draft.unit : catalogItem.unit || '',
-    note: draft?.hasExplicitNote ? draft.note : catalogItem.note || '',
-    category: catalogItem.category,
+    note: resolvedNote,
+    category: hasServiceCounterSignal(catalogItem.name, resolvedNote)
+      ? 'service_counter'
+      : catalogItem.category,
     catalogRef: {
       baseId: catalogItem.baseId ?? null,
       clientItemId: catalogItem.clientItemId ?? null,
@@ -4676,12 +4680,15 @@ export function resolveQuickSubmitPayload(rawValue, mergedCatalog = []) {
     : null;
 
   if (exact) {
+    const resolvedNote = parsed.hasExplicitNote ? parsed.note : exact.note || '';
     return {
       name: exact.name,
       qty: parsed.hasExplicitQty ? parsed.qty : exact.defaultQty || 1,
       unit: parsed.hasExplicitUnit ? parsed.unit : exact.unit || '',
-      note: parsed.hasExplicitNote ? parsed.note : exact.note || '',
-      category: exact.category,
+      note: resolvedNote,
+      category: hasServiceCounterSignal(exact.name, resolvedNote)
+        ? 'service_counter'
+        : exact.category,
       catalogRef: { baseId: exact.baseId, clientItemId: exact.clientItemId },
     };
   }
@@ -5022,9 +5029,10 @@ export function analyzeBulkImport(
       : null;
     const catalogMatch = mergedMatch || baseMatch || null;
 
-    const category =
-      catalogMatch?.category ||
-      detectCategory(entry.name, appState.learnedCategories || {});
+    const category = hasServiceCounterSignal(entry.name, entry.note)
+      ? 'service_counter'
+      : catalogMatch?.category ||
+        detectCategory(entry.name, appState.learnedCategories || {}, entry.note);
 
     const isSelectionTarget =
       resolvedTarget === 'shop_selection' || resolvedTarget === 'client_selection';

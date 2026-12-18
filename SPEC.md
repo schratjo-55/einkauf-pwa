@@ -240,7 +240,7 @@ Um auch bei großen Grundkatalogen (75+ Artikel) im Alltag übersichtlich zu ble
 
 ## 6. Supermarkt-Kategorien & Offline-Klassifizierung (`js/categories.js`)
 
-### 10 Kategorien in individueller Laufweg-Reihenfolge pro Klient & Geschäft (`shop.categoryOrder`)
+### 11 Kategorien in individueller Laufweg-Reihenfolge pro Klient & Geschäft (`shop.categoryOrder`)
 Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Geschäft)` individuell per touch-sicherem Drag & Drop umsortiert, auf den globalen Standard zurückgesetzt oder als Standard für alle übernommen werden. `getOrderedCategories(state, clientId, shopId)` wertet kaskadierend aus: `shop.categoryOrder` → `settings.categoryOrder` → `DEFAULT_CATEGORY_ORDER`. Sowohl die Einkaufsliste als auch die Kategorie-Filterchips in der Auswahlliste nutzen durchgängig `getOrderedCategories(state, activeClientId, activeShopId)`. Fehlende/neue Kategorie-IDs werden automatisch am Ende in Standardreihenfolge ergänzt, ungültige IDs ignoriert.
 
 | # | `CategoryId` | Anzeigename | Beispielbegriffe (AT) |
@@ -249,12 +249,13 @@ Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Gesch
 | 2 | `bakery` | Brot & Gebäck | Semmeln, Kornspitz, Salzstangerl, Weckerl, Kipferl, Schwarzbrot, Topfengolatsche |
 | 3 | `dairy` | Kühlregal & Milch | Vollmilch, Topfen, Schlagobers, Sauerrahm, Teebutter, Bergkäse, Liptauer, Eier, Germ |
 | 4 | `meat_fish` | Fleisch/Wurst/Fisch | Faschiertes, Extrawurst, Leberkäse, Käsekrainer, Frankfurter, Beinschinken, Hendl, Lachs |
-| 5 | `frozen` | Tiefkühl | TK-Spinat, TK-Erbsen, Pommes, Fischstäbchen, Speiseeis, TK-Pizza, Germknödel |
-| 6 | `dry_baking` | Trockensortiment & Backen | Glattes/Griffiges Mehl, Staubzucker, Grieß, Fleckerl, Semmelbrösel, Reis, Kaffee, Müsli |
-| 7 | `canned_oils_spices` | Konserven/Öle/Gewürze | Kürbiskernöl, Olivenöl, Essig, Estragonsenf, Paradeismark, Essiggurkerl, Suppenwürfel |
-| 8 | `beverages` | Getränke | Mineralwasser, Almdudler, Holundersirup, Apfelsaft, Bier, Grüner Veltliner, Eistee |
-| 9 | `drugstore_household` | Drogerie & Haushalt | Klopapier, Küchenrolle, Wettex, Spülmittel, Waschmittel, Müllsäcke, Zahnpasta, Shampoo |
-| 10 | `other` | Sonstiges | Fallback für nicht zuordenbare Artikel |
+| 5 | `service_counter` | In Bedienung | Alle Feinkost-/Bedienungstheken-Artikel (automatisch erkannt bei „In Bedienung“ / „Feinkost“ in Name oder Notiz) |
+| 6 | `frozen` | Tiefkühl | TK-Spinat, TK-Erbsen, Pommes, Fischstäbchen, Speiseeis, TK-Pizza, Germknödel |
+| 7 | `dry_baking` | Trockensortiment & Backen | Glattes/Griffiges Mehl, Staubzucker, Grieß, Fleckerl, Semmelbrösel, Reis, Kaffee, Müsli |
+| 8 | `canned_oils_spices` | Konserven/Öle/Gewürze | Kürbiskernöl, Olivenöl, Essig, Estragonsenf, Paradeismark, Essiggurkerl, Suppenwürfel |
+| 9 | `beverages` | Getränke | Mineralwasser, Almdudler, Holundersirup, Apfelsaft, Bier, Grüner Veltliner, Eistee |
+| 10 | `drugstore_household` | Drogerie & Haushalt | Klopapier, Küchenrolle, Wettex, Spülmittel, Waschmittel, Müllsäcke, Zahnpasta, Shampoo |
+| 11 | `other` | Sonstiges | Fallback für nicht zuordenbare Artikel |
 
 ### Normalisierung & Offline-Zuordnung (`categorizeItem` / `detectCategory`)
 1. **Normalisierung (`normalizeItemName`):** Trim, Kleinschreibung (`toLocaleLowerCase('de-AT')`), Mehrfach-Leerzeichen kollabieren, führende/nachgestellte Satzzeichen entfernen.

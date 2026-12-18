@@ -1776,7 +1776,7 @@ export function createUI(actions) {
     }
 
     if (!hasExactMatch) {
-      const autoCat = categorizeItem(searchTerm, state.learnedCategories);
+      const autoCat = categorizeItem(searchTerm, state.learnedCategories, draft?.note || '');
       const catLabel = CATEGORY_MAP[autoCat]?.label || 'Sonstiges';
       const createBtn = el('button', 'suggestion-item is-create');
       createBtn.type = 'button';
@@ -4114,7 +4114,7 @@ export function createUI(actions) {
         catField.appendChild(el('label', 'form-label', 'Kategorie'));
         const catSelect = el('select', 'form-select');
         const initialCat = isNew
-          ? detectCategory(initialName, learnedCategories)
+          ? detectCategory(initialName, learnedCategories, noteInput.value)
           : item.category;
         for (const cat of CATEGORIES) {
           const opt = el('option', '', cat.label);
@@ -4156,12 +4156,19 @@ export function createUI(actions) {
           syncCategoryBar();
         });
 
-        nameInput.addEventListener('input', () => {
+        function syncAutoCategory() {
           if (isNew && !manualCategorySelected) {
-            catSelect.value = detectCategory(nameInput.value, learnedCategories);
+            catSelect.value = detectCategory(
+              nameInput.value,
+              learnedCategories,
+              noteInput.value
+            );
             syncCategoryBar();
           }
-        });
+        }
+
+        nameInput.addEventListener('input', syncAutoCategory);
+        noteInput.addEventListener('input', syncAutoCategory);
 
         nameInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {

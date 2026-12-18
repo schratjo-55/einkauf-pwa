@@ -8,6 +8,7 @@ export const CATEGORIES = Object.freeze([
   Object.freeze({ id: 'bakery', label: 'Brot & Gebäck', shortLabel: 'Brot & Geb.' }),
   Object.freeze({ id: 'dairy', label: 'Kühlregal & Milch', shortLabel: 'Kühlregal' }),
   Object.freeze({ id: 'meat_fish', label: 'Fleisch/Wurst/Fisch', shortLabel: 'Fleisch/Fisch' }),
+  Object.freeze({ id: 'service_counter', label: 'In Bedienung', shortLabel: 'In Bedienung' }),
   Object.freeze({ id: 'frozen', label: 'Tiefkühl', shortLabel: 'Tiefkühl' }),
   Object.freeze({ id: 'dry_baking', label: 'Trockensortiment & Backen', shortLabel: 'Trocken & Backen' }),
   Object.freeze({ id: 'canned_oils_spices', label: 'Konserven/Öle/Gewürze', shortLabel: 'Konserven & Öle' }),
@@ -386,16 +387,36 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const SERVICE_COUNTER_RE =
+  /(^|[\s/\-,·;|()])(?:in\s+bedienung|bedienungstheke|feinkosttheke|feinkost|wursttheke|käsetheke|fleischtheke|bedienung)($|[\s/\-,·;|()])/;
+
+export function hasServiceCounterSignal(name = '', note = '') {
+  const normNote = normalizeItemName(note);
+  if (normNote && SERVICE_COUNTER_RE.test(normNote)) return true;
+  const normName = normalizeItemName(name);
+  if (normName && SERVICE_COUNTER_RE.test(normName)) return true;
+  return false;
+}
+
 /**
- * Ordnet einen Artikelnamen offline einer der 10 Supermarkt-Kategorien zu.
- * Priorität: 1) learnedCategories, 2) TK-Signal, 3) AT-Wörterbuch (Komposita-sicher), 4) 'other'.
+ * Ordnet einen Artikelnamen (optional inkl. Notiz) offline einer der 11 Supermarkt-Kategorien zu.
+ * Priorität: 1) explizites „In Bedienung“-Signal in Notiz, 2) learnedCategories,
+ * 3) „In Bedienung“-Signal im Namen, 4) TK-Signal, 5) AT-Wörterbuch (Komposita-sicher), 6) 'other'.
  */
-export function categorizeItem(name, learnedCategories = {}) {
+export function categorizeItem(name, learnedCategories = {}, note = '') {
+  if (hasServiceCounterSignal('', note)) {
+    return 'service_counter';
+  }
+
   const key = normalizeItemName(name);
   if (!key) return 'other';
 
   if (learnedCategories && isValidCategory(learnedCategories[key])) {
     return learnedCategories[key];
+  }
+
+  if (hasServiceCounterSignal(key, '')) {
+    return 'service_counter';
   }
 
   const tokens = key.split(/[\s/\-,]+/).filter(Boolean);
