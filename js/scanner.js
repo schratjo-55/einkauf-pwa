@@ -21,31 +21,43 @@ export const GEMINI_CURATED_MODELS = Object.freeze([
     id: 'gemini-4-neon',
     label: 'Gemini 4 Neon (Empfohlen · ideal für Zettel)',
     shortLabel: 'Gemini 4 Neon',
+    desc: 'Ideal für Handschrift & Einkaufszettel',
+    recommended: true,
   }),
   Object.freeze({
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen (Schnell & sparsam)',
     shortLabel: 'Gemini 4 Hydrogen',
+    desc: 'Schnell & sparsam für klare Zettel',
+    recommended: false,
   }),
   Object.freeze({
     id: 'gemini-4-carbon',
     label: 'Gemini 4 Carbon (Maximale Handschrift-Tiefe)',
     shortLabel: 'Gemini 4 Carbon',
+    desc: 'Maximale Tiefe bei schwieriger Handschrift',
+    recommended: false,
   }),
   Object.freeze({
     id: 'gemini-3-flash-preview',
     label: 'Gemini 3 Flash (Bewährt & schnell)',
     shortLabel: 'Gemini 3 Flash',
+    desc: 'Bewährt & schnell',
+    recommended: false,
   }),
   Object.freeze({
     id: 'gemini-3.1-pro-preview',
     label: 'Gemini 3.1 Pro (Hohe Genauigkeit)',
     shortLabel: 'Gemini 3.1 Pro',
+    desc: 'Hohe Genauigkeit',
+    recommended: false,
   }),
   Object.freeze({
     id: 'gemini-2.5-flash',
     label: 'Gemini 2.5 Flash (Besonders günstig)',
     shortLabel: 'Gemini 2.5 Flash',
+    desc: 'Besonders günstig',
+    recommended: false,
   }),
 ]);
 
@@ -263,18 +275,39 @@ export function buildModelSelectOptions(dynamicModelIds = [], selectedModel = DE
 
   for (const curated of GEMINI_CURATED_MODELS) {
     seen.add(curated.id);
-    options.push({ id: curated.id, label: curated.label, curated: true });
+    options.push({
+      id: curated.id,
+      label: curated.label,
+      shortLabel: curated.shortLabel,
+      desc: curated.desc,
+      recommended: Boolean(curated.recommended),
+      curated: true,
+    });
   }
 
   for (const rawId of dynamicModelIds || []) {
     const id = normalizeModelId(rawId);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    options.push({ id, label: id, curated: false });
+    options.push({
+      id,
+      label: id,
+      shortLabel: id,
+      desc: 'Aus deinem Google-Konto geladen',
+      recommended: false,
+      curated: false,
+    });
   }
 
   if (normSelected && !seen.has(normSelected)) {
-    options.unshift({ id: normSelected, label: `${normSelected} (benutzerdefiniert)`, curated: false });
+    options.unshift({
+      id: normSelected,
+      label: `${normSelected} (benutzerdefiniert)`,
+      shortLabel: normSelected,
+      desc: 'Benutzerdefiniertes Modell',
+      recommended: false,
+      curated: false,
+    });
   }
 
   return options;

@@ -5338,42 +5338,97 @@ export function createUI(actions) {
         keyField.append(keyLabel, keyWrap);
         form.appendChild(keyField);
 
-        // Modell-Auswahl + „Modelle laden“
+        // App-konforme Modell-Auswahl (Custom Dark-Mode Picker statt nativem Android-Select)
+        let selectedModel = normalizeModelId(initial.geminiModel);
+        let modelListOpen = false;
+
         const modelField = el('div', 'form-field');
         const modelLabelRow = el('div', 'bulk-label-row');
-        const modelLabel = el('label', 'form-label', 'Gemini-Modell');
-        modelLabel.setAttribute('for', 'ai-model-select');
+        const modelLabel = el('span', 'form-label', 'Gemini-Modell');
 
         const loadModelsBtn = el('button', 'bulk-paste-btn', 'Modelle laden');
         loadModelsBtn.type = 'button';
         modelLabelRow.append(modelLabel, loadModelsBtn);
 
-        const modelSelect = el('select', 'form-select');
-        modelSelect.id = 'ai-model-select';
+        const modelTrigger = el('button', 'ai-model-trigger');
+        modelTrigger.type = 'button';
+        modelTrigger.setAttribute('aria-haspopup', 'listbox');
+        modelTrigger.setAttribute('aria-expanded', 'false');
 
-        function populateModelSelect(currentId) {
-          const norm = normalizeModelId(currentId);
-          const opts = buildModelSelectOptions(dynamicModels, norm);
-          modelSelect.replaceChildren();
+        const triggerTextWrap = el('span', 'ai-model-trigger-text');
+        const triggerTitle = el('span', 'ai-model-trigger-title', '');
+        const triggerSub = el('span', 'ai-model-trigger-sub', '');
+        triggerTextWrap.append(triggerTitle, triggerSub);
+        modelTrigger.append(triggerTextWrap, ICONS.chevron());
+
+        const modelDropdown = el('div', 'ai-model-dropdown');
+        modelDropdown.setAttribute('role', 'listbox');
+        modelDropdown.setAttribute('aria-label', 'Gemini-Modell wählen');
+        modelDropdown.hidden = true;
+
+        function setModelListOpen(open) {
+          modelListOpen = Boolean(open);
+          modelDropdown.hidden = !modelListOpen;
+          modelTrigger.classList.toggle('is-open', modelListOpen);
+          modelTrigger.setAttribute('aria-expanded', String(modelListOpen));
+        }
+
+        function renderModelPicker() {
+          const opts = buildModelSelectOptions(dynamicModels, selectedModel);
+          const currentOpt = opts.find((o) => o.id === selectedModel) || opts[0];
+          if (currentOpt) {
+            selectedModel = currentOpt.id;
+            triggerTitle.textContent = currentOpt.shortLabel || currentOpt.id;
+            triggerSub.textContent = currentOpt.desc || currentOpt.id;
+          }
+
+          modelDropdown.replaceChildren();
           for (const opt of opts) {
-            const o = document.createElement('option');
-            o.value = opt.id;
-            o.textContent = opt.label;
-            if (opt.id === norm) o.selected = true;
-            modelSelect.appendChild(o);
+            const isSelected = opt.id === selectedModel;
+            const row = el(
+              'button',
+              isSelected ? 'ai-model-option is-selected' : 'ai-model-option'
+            );
+            row.type = 'button';
+            row.setAttribute('role', 'option');
+            row.setAttribute('aria-selected', String(isSelected));
+
+            const info = el('span', 'ai-model-option-info');
+            const titleLine = el('span', 'ai-model-option-title-line');
+            titleLine.appendChild(
+              el('span', 'ai-model-option-name', opt.shortLabel || opt.id)
+            );
+            if (opt.recommended) {
+              titleLine.appendChild(el('span', 'ai-model-rec-pill', 'Empfohlen'));
+            }
+            info.append(
+              titleLine,
+              el('span', 'ai-model-option-desc', opt.desc || opt.id)
+            );
+
+            const checkWrap = el('span', 'ai-model-option-check');
+            checkWrap.setAttribute('aria-hidden', 'true');
+            if (isSelected) {
+              checkWrap.appendChild(ICONS.check());
+            }
+
+            row.append(info, checkWrap);
+            row.addEventListener('click', () => {
+              selectedModel = opt.id;
+              renderModelPicker();
+              setModelListOpen(false);
+            });
+            modelDropdown.appendChild(row);
           }
         }
-        populateModelSelect(initial.geminiModel);
 
-        modelField.append(
-          modelLabelRow,
-          modelSelect,
-          el(
-            'span',
-            'form-hint',
-            'Empfohlen: Gemini 4 Neon mit Denktiefe „Mittel“ (schneller: Gemini 4 Hydrogen).'
-          )
-        );
+        modelTrigger.addEventListener('click', () => {
+          setModelListOpen(!modelListOpen);
+        });
+
+        renderModelPicker();
+
+        modelField.append(modelLabelRow, modelTrigger, modelDropdown);
         form.appendChild(modelField);
 
         // Denktiefe (Thinking-Stufe: Niedrig / Mittel / Hoch)
@@ -5424,7 +5479,7 @@ export function createUI(actions) {
           removeKeyBtn.addEventListener('click', async () => {
             await actions.onSaveAiSettings({
               geminiApiKey: '',
-              geminiModel: modelSelect.value,
+              geminiModel: selectedModel,
               geminiThinkingLevel: selectedThinking,
             });
             close();
@@ -5458,7 +5513,8 @@ export function createUI(actions) {
               signal: activeTestController.signal,
             });
             dynamicModels = ids;
-            populateModelSelect(modelSelect.value);
+            renderModelPicker();
+            setModelListOpen(true);
             statusBox.className = 'ai-scan-status is-success';
             statusBox.textContent = `✓ ${ids.length} verfügbare Gemini-Modelle geladen.`;
           } catch (err) {
@@ -5488,11 +5544,11 @@ export function createUI(actions) {
           loadModelsBtn.disabled = true;
           statusBox.hidden = false;
           statusBox.className = 'ai-scan-status is-loading';
-          statusBox.textContent = `Teste ${getModelShortLabel(modelSelect.value)} (${getThinkingLevelLabel(selectedThinking)})…`;
+          statusBox.textContent = `Teste ${getModelShortLabel(selectedModel)} (${getThinkingLevelLabel(selectedThinking)})…`;
           try {
             const res = await actions.onTestGeminiConnection({
               apiKey: rawKey,
-              model: modelSelect.value,
+              model: selectedModel,
               thinkingLevel: selectedThinking,
               signal: activeTestController.signal,
             });
@@ -5520,7 +5576,7 @@ export function createUI(actions) {
           e.preventDefault();
           await actions.onSaveAiSettings({
             geminiApiKey: keyInput.value.trim(),
-            geminiModel: modelSelect.value,
+            geminiModel: selectedModel,
             geminiThinkingLevel: selectedThinking,
           });
           close();
@@ -5674,8 +5730,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v31`
-          : `Speicher: ${persistLabel} · v31`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v32`
+          : `Speicher: ${persistLabel} · v32`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
