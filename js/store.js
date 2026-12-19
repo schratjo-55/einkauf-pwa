@@ -385,6 +385,9 @@ export function migrateState(loaded) {
               name: s.name.trim(),
               selectionIds: normSel.ids,
             };
+            if (typeof s.note === 'string' && s.note.trim()) {
+              shopObj.note = s.note.trim();
+            }
             if (Array.isArray(s.categoryOrder) && s.categoryOrder.length > 0) {
               const normCat = normalizeCategoryOrder(s.categoryOrder);
               const identical =
@@ -1202,20 +1205,38 @@ export function getPhotoCountForClient(clientId, photoCountsByKey) {
 /**
  * Pure Badge-Berechnung für ein einzelnes Geschäft: offene Artikel + gespeicherte Foto-Zettel.
  */
-export function computeShopBadgeCount(appState, clientId, shopId = DEFAULT_SHOP_ID, photoCountsByKey) {
+/**
+ * Berechnet den effektiven Offen-Zähler eines Geschäfts (v41):
+ * - Sind Artikel in der Liste des Geschäfts vorhanden (egal ob offen, erledigt oder ausverkauft),
+ *   zählen ausschließlich die offenen Artikel (Foto-Zettel werden NICHT oben drauf addiert).
+ * - Nur wenn von Haus aus gar keine Artikel in der Liste stehen (reiner Offline-Foto-Zettel),
+ *   zählt die Foto-Anzahl als offener Hinweis.
+ */
+export function computeShopBadgeCount(
+  appState,
+  clientId,
+  shopId = DEFAULT_SHOP_ID,
+  photoCountsByKey
+) {
   if (!appState || !clientId) return 0;
   const targetShop = shopId || DEFAULT_SHOP_ID;
   const list = Array.isArray(appState.shoppingLists?.[clientId])
     ? appState.shoppingLists[clientId]
     : [];
+  let totalCount = 0;
   let openCount = 0;
   for (const item of list) {
-    if ((item.shopId || DEFAULT_SHOP_ID) === targetShop && item.status === 'open') {
-      openCount += 1;
+    if ((item.shopId || DEFAULT_SHOP_ID) === targetShop) {
+      totalCount += 1;
+      if (item.status === 'open') {
+        openCount += 1;
+      }
     }
   }
-  const photoCount = getPhotoCountFromMap(photoCountsByKey, clientId, targetShop);
-  return openCount + photoCount;
+  if (totalCount > 0) {
+    return openCount;
+  }
+  return getPhotoCountFromMap(photoCountsByKey, clientId, targetShop);
 }
 
 /**
@@ -1323,10 +1344,13 @@ export function buildClientSwitcherData(appState = state, photoCountsByKey) {
       ? appState.shoppingLists[client.id]
       : [];
 
+    const totalByShop = {};
     const openByShop = {};
     for (const item of list) {
-      if (item && item.status === 'open') {
-        const sid = item.shopId || DEFAULT_SHOP_ID;
+      if (!item) continue;
+      const sid = item.shopId || DEFAULT_SHOP_ID;
+      totalByShop[sid] = (totalByShop[sid] || 0) + 1;
+      if (item.status === 'open') {
         openByShop[sid] = (openByShop[sid] || 0) + 1;
       }
     }
@@ -1334,10 +1358,11 @@ export function buildClientSwitcherData(appState = state, photoCountsByKey) {
     const badgeCountByShopId = {};
     const photoByShop = {};
     for (const shop of rawShops) {
+      const totalCount = totalByShop[shop.id] || 0;
       const openCount = openByShop[shop.id] || 0;
       const photoCount = getPhotoCountFromMap(photoCountsByKey, client.id, shop.id);
       photoByShop[shop.id] = photoCount;
-      badgeCountByShopId[shop.id] = openCount + photoCount;
+      badgeCountByShopId[shop.id] = totalCount > 0 ? openCount : photoCount;
     }
 
     const orderedShops = getOrderedShopsForBar(rawShops, badgeCountByShopId, 'list');
@@ -1345,7 +1370,7 @@ export function buildClientSwitcherData(appState = state, photoCountsByKey) {
       .map((shop) => {
         const openCount = openByShop[shop.id] || 0;
         const photoCount = photoByShop[shop.id] || 0;
-        const badgeCount = openCount + photoCount;
+        const badgeCount = badgeCountByShopId[shop.id] || 0;
         return { shop, openCount, photoCount, badgeCount };
       })
       .filter((entry) => entry.badgeCount > 0);
@@ -1423,10 +1448,13 @@ export function buildShopSwitcherData(
     ? appState.shoppingLists[client.id]
     : [];
 
+  const totalByShop = {};
   const openByShop = {};
   for (const item of list) {
-    if (item && item.status === 'open') {
-      const sid = item.shopId || DEFAULT_SHOP_ID;
+    if (!item) continue;
+    const sid = item.shopId || DEFAULT_SHOP_ID;
+    totalByShop[sid] = (totalByShop[sid] || 0) + 1;
+    if (item.status === 'open') {
       openByShop[sid] = (openByShop[sid] || 0) + 1;
     }
   }
@@ -1434,16 +1462,17 @@ export function buildShopSwitcherData(
   const badgeCountByShopId = {};
   const photoByShop = {};
   for (const shop of rawShops) {
+    const totalCount = totalByShop[shop.id] || 0;
     const openCount = openByShop[shop.id] || 0;
     const photoCount = getPhotoCountFromMap(photoCountsByKey, client.id, shop.id);
     photoByShop[shop.id] = photoCount;
-    badgeCountByShopId[shop.id] = openCount + photoCount;
+    badgeCountByShopId[shop.id] = totalCount > 0 ? openCount : photoCount;
   }
 
   const ordered = getOrderedShopsForBar(rawShops, badgeCountByShopId, 'list').map((shop) => {
     const openCount = openByShop[shop.id] || 0;
     const photoCount = photoByShop[shop.id] || 0;
-    const badgeCount = openCount + photoCount;
+    const badgeCount = badgeCountByShopId[shop.id] || 0;
     return {
       shop,
       isActive: shop.id === activeShopId,
@@ -1623,15 +1652,16 @@ export function applyHomeClientFilterPreset(preset, photoCountsByKey) {
  */
 export function computeClientBadgeCount(appState, clientId, photoCountsByKey) {
   if (!appState || !clientId) return 0;
-  const list = Array.isArray(appState.shoppingLists?.[clientId])
-    ? appState.shoppingLists[clientId]
-    : [];
-  let openCount = 0;
-  for (const item of list) {
-    if (item.status === 'open') openCount += 1;
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  const shops =
+    client && Array.isArray(client.shops) && client.shops.length > 0
+      ? client.shops
+      : [{ id: DEFAULT_SHOP_ID }];
+  let total = 0;
+  for (const shop of shops) {
+    total += computeShopBadgeCount(appState, clientId, shop.id, photoCountsByKey);
   }
-  const photoCount = getPhotoCountForClient(clientId, photoCountsByKey);
-  return openCount + photoCount;
+  return total;
 }
 
 export function getPhotoCountForShop(
@@ -4471,6 +4501,32 @@ export function getShoppingActionButtonState(items = [], photoCount = 0) {
   };
 }
 
+export function setShopNote(
+  noteText,
+  clientId = state?.activeClientId,
+  shopId = getActiveShop(clientId)?.id
+) {
+  const client = (state?.clients || []).find((c) => c.id === clientId);
+  if (!client) return null;
+  const targetShopId = shopId || client.activeShopId || DEFAULT_SHOP_ID;
+  const shop = (client.shops || []).find((s) => s.id === targetShopId);
+  if (!shop) return null;
+  const previousNote = typeof shop.note === 'string' ? shop.note : '';
+  const cleanNote = String(noteText ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  if (cleanNote) {
+    shop.note = cleanNote;
+  } else {
+    delete shop.note;
+  }
+  commit();
+  return {
+    clientId: client.id,
+    shopId: shop.id,
+    previousNote,
+    note: cleanNote,
+  };
+}
+
 export function applyClearShoppingList(appState, clientId, shopId = DEFAULT_SHOP_ID) {
   if (!appState || !clientId) return null;
   const targetShop = shopId || DEFAULT_SHOP_ID;
@@ -4481,7 +4537,13 @@ export function applyClearShoppingList(appState, clientId, shopId = DEFAULT_SHOP
   appState.shoppingLists[clientId] = list.filter(
     (entry) => (entry.shopId || DEFAULT_SHOP_ID) !== targetShop
   );
-  return { previousList, clientId, shopId: targetShop };
+  const client = (appState.clients || []).find((c) => c.id === clientId);
+  const shop = (client?.shops || []).find((s) => s.id === targetShop);
+  const previousShopNote = typeof shop?.note === 'string' ? shop.note : '';
+  if (shop && shop.note) {
+    delete shop.note;
+  }
+  return { previousList, previousShopNote, clientId, shopId: targetShop };
 }
 
 export function applyRestoreListSnapshot(appState, clientId, itemsSnapshot) {
@@ -4556,6 +4618,7 @@ export function clearShoppingList(
   commit();
   return {
     previousList: cleared.previousList,
+    previousShopNote: cleared.previousShopNote || '',
     clientId,
     shopId: targetShop,
     previousPhotosPromise,
@@ -5059,6 +5122,18 @@ export function resolveQuickSubmitPayload(rawValue, mergedCatalog = []) {
 const BULK_CLIENT_HEADER_RE =
   /^(?:@\s*|(?:#{1,3}\s*)?(?:person|klient|klientin|kunde|kundin)\s*:\s*)(.+?)\s*[:#]*\s*$/i;
 const BULK_SHOP_HEADER_RE = /^#{1,3}\s+(.+?)\s*[:#]*\s*$/;
+const BULK_SHOP_NOTE_RE =
+  /^(?:!\s*|(?:hinweis|notiz|merke|achtung|kassa|kasse|pickerl)\s*:\s*)(.+)$/i;
+
+export function parseBulkShopNote(rawLine) {
+  if (typeof rawLine !== 'string') return null;
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(BULK_SHOP_NOTE_RE);
+  if (!match) return null;
+  const text = match[1].replace(/\s+/g, ' ').trim().slice(0, 180).trim();
+  return text || null;
+}
 
 export function parseBulkClientHeader(rawLine) {
   if (typeof rawLine !== 'string') return null;
@@ -5085,11 +5160,12 @@ export function parseBulkShopHeader(rawLine) {
 
 export function parseBulkDocument(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) {
-    return { entries: [], declaredClients: [] };
+    return { entries: [], declaredClients: [], shopNotes: [] };
   }
   const lines = rawText.split(/\r?\n/);
   const entries = [];
   const declaredClients = [];
+  const shopNotes = [];
   let currentClientName = null;
   let currentShopName = null;
 
@@ -5106,6 +5182,15 @@ export function parseBulkDocument(rawText) {
       currentShopName = headerShop;
       continue;
     }
+    const shopNote = parseBulkShopNote(rawLine);
+    if (shopNote) {
+      shopNotes.push({
+        text: shopNote,
+        shopName: currentShopName,
+        clientName: currentClientName,
+      });
+      continue;
+    }
     const entry = parseQuickInputLine(rawLine);
     if (!entry) continue;
     entries.push({
@@ -5118,7 +5203,7 @@ export function parseBulkDocument(rawText) {
     });
   }
 
-  return { entries, declaredClients };
+  return { entries, declaredClients, shopNotes };
 }
 
 export function parseBulkTextLines(rawText) {
@@ -5449,11 +5534,18 @@ export function analyzeBulkImport(
   shopId
 ) {
   const resolvedTarget = normalizeBulkTarget(target);
-  const { entries, declaredClients } = parseBulkDocument(rawText);
+  const { entries, declaredClients, shopNotes: rawShopNotes } = parseBulkDocument(rawText);
   const supportsSections =
     resolvedTarget !== 'base_catalog' && resolvedTarget !== 'legacy_client_catalog';
+  const supportsShopNotes = resolvedTarget === 'shopping_list';
+  const effectiveRawShopNotes = supportsShopNotes ? rawShopNotes : [];
 
-  if (!appState || (entries.length === 0 && (!supportsSections || declaredClients.length === 0))) {
+  if (
+    !appState ||
+    (entries.length === 0 &&
+      (!supportsSections || declaredClients.length === 0) &&
+      effectiveRawShopNotes.length === 0)
+  ) {
     return {
       target: resolvedTarget,
       toImport: [],
@@ -5468,6 +5560,7 @@ export function analyzeBulkImport(
       hasShopSections: false,
       shopGroups: [],
       newShopNames: [],
+      shopNotes: [],
     };
   }
 
@@ -5483,7 +5576,9 @@ export function analyzeBulkImport(
   const baseCatalog = appState.baseCatalog || [];
   const hasClientSections = supportsSections && declaredClients.length > 0;
   const hasShopSections =
-    supportsSections && entries.some((entry) => Boolean(entry.shopName));
+    supportsSections &&
+    (entries.some((entry) => Boolean(entry.shopName)) ||
+      effectiveRawShopNotes.some((n) => Boolean(n.shopName)));
 
   const mergedCatalogCache = new Map();
   function getMergedCatalogForBucket(clientBucket) {
@@ -5710,6 +5805,48 @@ export function analyzeBulkImport(
     });
   }
 
+  const resolvedShopNotes = [];
+  if (supportsShopNotes && effectiveRawShopNotes.length > 0) {
+    for (const rawNote of effectiveRawShopNotes) {
+      const clientBucket = resolveClientBucketForBulk(
+        appState,
+        fallbackClient,
+        rawNote.clientName
+      );
+      const shopBucket = resolveShopBucketForBulk(
+        clientBucket,
+        resolvedShopId,
+        rawNote.shopName
+      );
+      ensureClientGroup(clientBucket);
+      if (!shopGroupsMap.has(shopBucket.key)) {
+        shopGroupsMap.set(shopBucket.key, {
+          key: shopBucket.key,
+          clientKey: clientBucket.key,
+          clientName: clientBucket.clientName,
+          shopId: shopBucket.shopId,
+          shopName: shopBucket.shopName,
+          isNewShop: shopBucket.isNewShop,
+          hasExplicitShop: shopBucket.hasExplicitShop,
+          newCount: 0,
+          existingCount: 0,
+        });
+      }
+      resolvedShopNotes.push({
+        text: rawNote.text,
+        targetClientKey: clientBucket.key,
+        targetClientId: clientBucket.clientId,
+        targetClientName: clientBucket.clientName,
+        hasExplicitClient: clientBucket.hasExplicitClient,
+        targetShopKey: shopBucket.key,
+        targetShopId: shopBucket.shopId,
+        targetShopName: shopBucket.shopName,
+        isNewShop: shopBucket.isNewShop,
+        hasExplicitShop: shopBucket.hasExplicitShop,
+      });
+    }
+  }
+
   const clientGroups = supportsSections ? Array.from(clientGroupsMap.values()) : [];
   const newClientNames = clientGroups
     .filter((g) => g.isNewClient)
@@ -5718,7 +5855,8 @@ export function analyzeBulkImport(
   const shopGroups = supportsSections ? Array.from(shopGroupsMap.values()) : [];
   const newShopNames = [];
   for (const g of shopGroups) {
-    if (g.isNewShop && g.newCount > 0 && !newShopNames.includes(g.shopName)) {
+    const hasNotesForGroup = resolvedShopNotes.some((n) => n.targetShopKey === g.key);
+    if (g.isNewShop && (g.newCount > 0 || hasNotesForGroup) && !newShopNames.includes(g.shopName)) {
       newShopNames.push(g.shopName);
     }
   }
@@ -5737,6 +5875,7 @@ export function analyzeBulkImport(
     hasShopSections,
     shopGroups,
     newShopNames,
+    shopNotes: resolvedShopNotes,
   };
 }
 
@@ -5781,7 +5920,11 @@ export function applyBulkImport(
     resolvedClientId,
     targetShop
   );
-  if (analysis.toImport.length === 0 && analysis.newClientNames.length === 0) {
+  if (
+    analysis.toImport.length === 0 &&
+    analysis.newClientNames.length === 0 &&
+    (analysis.shopNotes || []).length === 0
+  ) {
     return {
       importedCount: 0,
       skippedCount: analysis.existingCount,
@@ -5866,7 +6009,10 @@ export function applyBulkImport(
 
   if (analysis.hasShopSections) {
     for (const group of analysis.shopGroups) {
-      if (!group.isNewShop || group.newCount <= 0) continue;
+      const hasNotesForGroup = (analysis.shopNotes || []).some(
+        (n) => n.targetShopKey === group.key
+      );
+      if (!group.isNewShop || (group.newCount <= 0 && !hasNotesForGroup)) continue;
       const cleanShopName = String(group.shopName || '').trim();
       if (!cleanShopName) continue;
       const ownerClient = resolveEffectiveClientObj(
@@ -5999,6 +6145,29 @@ export function applyBulkImport(
         appState.learnedCategories
       );
     }
+
+    // Geschäfts-Hinweise (! ...) direkt ans Ziel-Geschäft heften (v41)
+    for (const noteEntry of analysis.shopNotes || []) {
+      const ownerClient = resolveEffectiveClientObj(
+        noteEntry.targetClientKey,
+        noteEntry.targetClientId
+      );
+      if (!ownerClient) continue;
+      const noteShopId = resolveEffectiveShopId(noteEntry, ownerClient);
+      trackShopForClient(ownerClient.id, noteShopId);
+      const shopObj = (ownerClient.shops || []).find((s) => s.id === noteShopId);
+      if (!shopObj) continue;
+      const existing = typeof shopObj.note === 'string' ? shopObj.note.trim() : '';
+      const incoming = String(noteEntry.text || '').trim();
+      if (!incoming) continue;
+      if (!existing) {
+        shopObj.note = incoming;
+      } else if (
+        !existing.toLocaleLowerCase('de-AT').includes(incoming.toLocaleLowerCase('de-AT'))
+      ) {
+        shopObj.note = `${existing} · ${incoming}`.slice(0, 180);
+      }
+    }
   }
 
   // Aktives Geschäft für betroffene Personen auf erstes befülltes Geschäft stellen, falls das bisherige leer blieb
@@ -6021,6 +6190,7 @@ export function applyBulkImport(
 
   return {
     importedCount: analysis.toImport.length,
+    shopNoteCount: (analysis.shopNotes || []).length,
     skippedCount: analysis.existingCount,
     newCatalogCount: analysis.newCatalogCount,
     reusedCatalogCount: analysis.reusedCatalogCount,
@@ -6042,7 +6212,11 @@ export function importBulkEntries(
   shopId = getActiveShop(clientId)?.id
 ) {
   const result = applyBulkImport(state, rawText, target, clientId, shopId);
-  if (result.importedCount > 0 || result.createdClients.length > 0) {
+  if (
+    result.importedCount > 0 ||
+    result.createdClients.length > 0 ||
+    (result.shopNoteCount || 0) > 0
+  ) {
     commit();
   }
   return result;

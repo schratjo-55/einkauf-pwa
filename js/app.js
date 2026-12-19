@@ -252,7 +252,10 @@ async function processRecordedVoiceBlob(audioBlob, mimeType, durationMs) {
     const createdClientCount = Array.isArray(res?.createdClients)
       ? res.createdClients.length
       : 0;
-    if (!res || (res.importedCount === 0 && createdClientCount === 0)) {
+    if (
+      !res ||
+      (res.importedCount === 0 && createdClientCount === 0 && (res.shopNoteCount || 0) === 0)
+    ) {
       ui?.showSnackbar('Alle gesprochenen Artikel stehen bereits auf der Liste.', {
         durationMs: 2800,
       });
@@ -465,6 +468,17 @@ const actions = {
       } else {
         actions.onOpenNewCatalogItem(query);
       }
+      return;
+    }
+
+    // Direkte Geschäfts-Notiz per „! 3×3 Pickerl 25 %“ (v41)
+    const directShopNote = store.parseBulkShopNote(query);
+    if (directShopNote) {
+      actions.onSetShopNote(directShopNote);
+      viewState.searchQuery = '';
+      viewState.suggestionsOpen = false;
+      overlayHistory?.sync();
+      renderApp();
       return;
     }
 
@@ -783,6 +797,29 @@ const actions = {
     });
   },
 
+  onSetShopNote(noteText) {
+    const res = store.setShopNote(noteText);
+    if (!res) return;
+    ui.showSnackbar(
+      res.note ? 'Hinweis am Zettel angeheftet' : 'Hinweis entfernt',
+      {
+        undoLabel: 'Rückgängig',
+        durationMs: 4500,
+        onUndo: () => store.setShopNote(res.previousNote, res.clientId, res.shopId),
+      }
+    );
+  },
+
+  onClearShopNote() {
+    const res = store.setShopNote('');
+    if (!res || !res.previousNote) return;
+    ui.showSnackbar('Zettel-Hinweis entfernt', {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.setShopNote(res.previousNote, res.clientId, res.shopId),
+    });
+  },
+
   onClearShoppingList() {
     const result = store.clearShoppingList();
     if (!result) return;
@@ -797,6 +834,9 @@ const actions = {
       durationMs: 4500,
       onUndo: async () => {
         store.restoreListSnapshot(result.clientId, result.previousList);
+        if (result.previousShopNote) {
+          store.setShopNote(result.previousShopNote, result.clientId, result.shopId);
+        }
         if (result.previousPhotosPromise) {
           const photos = await result.previousPhotosPromise;
           if (photos && photos.length > 0) {
@@ -1324,7 +1364,10 @@ const actions = {
     const createdClientCount = Array.isArray(res?.createdClients)
       ? res.createdClients.length
       : 0;
-    if (!res || (res.importedCount === 0 && createdClientCount === 0)) {
+    if (
+      !res ||
+      (res.importedCount === 0 && createdClientCount === 0 && (res.shopNoteCount || 0) === 0)
+    ) {
       ui.showSnackbar('Keine neuen Artikel oder Personen zum Importieren gefunden.', {
         durationMs: 2600,
       });

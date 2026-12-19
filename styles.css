@@ -4774,8 +4774,9 @@ select:focus-visible {
 
 .notepad-sheet .list-row {
   min-height: 46px;
-  padding: 6px 2px 6px 2px;
+  padding: 8px 2px 8px 2px;
   gap: 8px;
+  align-items: flex-start;
   background-color: var(--note-bg);
   border: none;
   border-bottom: 1px solid var(--note-rule);
@@ -4800,8 +4801,9 @@ select:focus-visible {
 }
 
 .notepad-sheet .row-check-btn {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
+  margin-top: -5px;
 }
 
 .notepad-sheet .check-circle {
@@ -4821,11 +4823,24 @@ select:focus-visible {
   color: var(--note-oos-color);
 }
 
+.notepad-sheet .row-body-btn {
+  padding-top: 1px;
+  padding-bottom: 1px;
+}
+
+.notepad-sheet .row-title-line {
+  flex-wrap: wrap;
+}
+
 .notepad-sheet .row-name {
   font-size: 15.5px;
   font-weight: 500;
   color: var(--note-text);
-  line-height: 1.3;
+  line-height: 1.32;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
 }
 
 .notepad-sheet .list-row.is-done .row-name {
@@ -4836,6 +4851,11 @@ select:focus-visible {
 
 .notepad-sheet .row-note {
   color: var(--note-text-secondary);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
 .notepad-sheet .tag-warn {
@@ -4847,18 +4867,18 @@ select:focus-visible {
 .qty-compact-btn {
   position: relative;
   flex-shrink: 0;
-  min-width: 34px;
-  min-height: 30px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  background-color: var(--note-qty-bg, var(--bg-elevated));
-  color: var(--note-qty-color, var(--text-secondary));
-  font-size: 13px;
-  font-weight: 600;
+  min-width: 28px;
+  min-height: 26px;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--note-qty-color, var(--text-muted));
+  font-size: 13.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
@@ -4866,23 +4886,26 @@ select:focus-visible {
 .qty-compact-btn::after {
   content: "";
   position: absolute;
-  inset: -7px -6px;
+  inset: -8px -6px;
 }
 
 .qty-compact-btn:active {
+  background-color: var(--note-qty-bg, var(--bg-elevated));
   transform: scale(0.95);
 }
 
 .qty-compact-btn.is-emphasized {
-  background-color: var(--note-qty-strong-bg, var(--accent-primary-tint));
-  color: var(--note-qty-strong-color, var(--accent-primary));
-  font-weight: 700;
+  background-color: transparent;
+  color: var(--note-text, var(--text-primary));
+  font-weight: 600;
 }
 
 .notepad-sheet .done-qty-pill {
-  background-color: var(--note-qty-bg);
+  background-color: transparent;
   color: var(--note-text-muted);
   border: none;
+  padding: 1px 4px;
+  font-weight: 500;
 }
 
 .notepad-sheet .section-out-of-stock {
@@ -5133,6 +5156,88 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 6px;
+}
+
+/* Geschäfts-Hinweis / Kassa-Erinnerung ganz oben am Notizblatt (v41) */
+
+.shop-note-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 7px 6px 7px 10px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #fcd34d;
+}
+
+.notepad-sheet.is-paper .shop-note-banner {
+  background-color: #fdf0bf;
+  border-color: #e2c26b;
+  color: #784200;
+}
+
+.shop-note-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 1px 0;
+  text-align: left;
+  color: inherit;
+}
+
+.shop-note-body .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: #f59e0b;
+}
+
+.notepad-sheet.is-paper .shop-note-body .icon {
+  color: #b45309;
+}
+
+.shop-note-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.shop-note-clear {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin: -3px -2px -3px 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  opacity: 0.7;
+}
+
+.shop-note-clear:active {
+  opacity: 1;
+  background-color: rgba(0, 0, 0, 0.12);
+}
+
+.shop-note-clear .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.bulk-note-chip {
+  background-color: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #fcd34d;
+  font-weight: 600;
 }
 
 /* --- iOS Safari Standalone & Tastatur-Isolation (ohne Einfluss auf Android Chrome) --- */

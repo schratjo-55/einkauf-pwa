@@ -2071,6 +2071,27 @@ export function createUI(actions) {
       notepad.style.setProperty('--note-margin-color', activeClient.color);
     }
 
+    if (activeShop?.note) {
+      const noteBanner = el('div', 'shop-note-banner');
+      const noteBodyBtn = el('button', 'shop-note-body');
+      noteBodyBtn.type = 'button';
+      noteBodyBtn.setAttribute('aria-label', 'Zettel-Hinweis bearbeiten');
+      noteBodyBtn.append(
+        ICONS.warn(),
+        el('span', 'shop-note-text', activeShop.note)
+      );
+      noteBodyBtn.addEventListener('click', () => openShopNoteSheet(activeShop));
+
+      const noteClearBtn = el('button', 'shop-note-clear');
+      noteClearBtn.type = 'button';
+      noteClearBtn.setAttribute('aria-label', 'Hinweis entfernen');
+      noteClearBtn.appendChild(ICONS.close());
+      noteClearBtn.addEventListener('click', () => actions.onClearShopNote?.());
+
+      noteBanner.append(noteBodyBtn, noteClearBtn);
+      notepad.appendChild(noteBanner);
+    }
+
     if (photoCount > 0) {
       const chip = el('button', 'photo-banner-chip');
       chip.type = 'button';
@@ -4991,8 +5012,11 @@ export function createUI(actions) {
             }
           }
 
+          const noteList = Array.isArray(analysis.shopNotes) ? analysis.shopNotes : [];
           const hasActionable =
-            analysis.newCount > 0 || (hasClients && analysis.newClientNames.length > 0);
+            analysis.newCount > 0 ||
+            (hasClients && analysis.newClientNames.length > 0) ||
+            noteList.length > 0;
 
           if (!hasActionable && analysis.existingCount === 0) {
             statsEl.className = 'bulk-stats';
@@ -5081,6 +5105,15 @@ export function createUI(actions) {
                   : 'bulk-preview-chip bulk-shop-chip';
               previewWrap.appendChild(
                 el('span', chipCls, `${prefix}${g.shopName}: ${g.newCount}${newTag}`)
+              );
+            }
+          }
+
+          if (noteList.length > 0) {
+            for (const n of noteList.slice(0, 3)) {
+              const prefix = n.hasExplicitShop && n.targetShopName ? `${n.targetShopName}: ` : '';
+              previewWrap.appendChild(
+                el('span', 'bulk-preview-chip bulk-note-chip', `! ${prefix}${n.text}`)
               );
             }
           }
@@ -5502,6 +5535,62 @@ export function createUI(actions) {
       okBtn.type = 'button';
       okBtn.addEventListener('click', close);
       body.appendChild(okBtn);
+    });
+  }
+
+  // --- Bottom-Sheet: Geschäfts-Hinweis am Zettelkopf bearbeiten (v41) ---
+
+  function openShopNoteSheet(shop) {
+    const title = shop?.name && shop.id !== DEFAULT_SHOP_ID
+      ? `Hinweis · ${shop.name}`
+      : 'Zettel-Hinweis';
+
+    openSheet(title, (body, close) => {
+      const form = el('form', 'sheet-body');
+      form.style.padding = '0';
+
+      const field = el('div', 'form-field');
+      field.appendChild(
+        el('label', 'form-label', 'Wichtige Erinnerung für diesen Einkauf')
+      );
+      const input = el('input', 'form-input');
+      input.type = 'text';
+      input.maxLength = 180;
+      input.placeholder = 'z. B. 3×3 Pickerl 25 % (2 Rechnungen), jö-Karte…';
+      input.value = shop?.note || '';
+      field.append(
+        input,
+        el(
+          'span',
+          'form-hint',
+          'Erscheint ganz oben am Zettel und wird beim Abschließen des Einkaufs automatisch geleert. Tipp: Auch direkt über „! Text“ im Eingabefeld anlegbar.'
+        )
+      );
+      form.appendChild(field);
+
+      const actionsRow = el('div', 'sheet-actions-row');
+      if (shop?.note) {
+        const delBtn = el('button', 'btn btn-danger-soft', 'Entfernen');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => {
+          actions.onClearShopNote?.();
+          close();
+        });
+        actionsRow.appendChild(delBtn);
+      }
+      const saveBtn = el('button', 'btn btn-primary', 'Speichern');
+      saveBtn.type = 'submit';
+      actionsRow.appendChild(saveBtn);
+      form.appendChild(actionsRow);
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        actions.onSetShopNote?.(input.value);
+        close();
+      });
+
+      body.appendChild(form);
+      requestAnimationFrame(() => input.focus());
     });
   }
 
@@ -6353,8 +6442,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v40`
-          : `Speicher: ${persistLabel} · v40`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v41`
+          : `Speicher: ${persistLabel} · v41`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
