@@ -8,6 +8,7 @@
  */
 
 import { preparePhotoBlob } from './photoViewer.js';
+import { CATEGORIES, isValidCategory } from './categories.js';
 
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
@@ -790,6 +791,136 @@ export async function transcribeVoiceShoppingAudio({
       throw abortErr;
     }
     throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+// --- Stille automatische KI-Nachsortierung für „Sonstiges“-Artikel (v36) ---
+
+export const CLASSIFIER_TIMEOUT_MS = 18000;
+
+/**
+ * Wählt für die ultraschnelle Hintergrund-Kategorisierung das leichteste Modell
+ * derselben Modellfamilie (Standard: gemini-4-hydrogen).
+ */
+export function resolveFastClassifierModel(userModelId = DEFAULT_GEMINI_MODEL) {
+  const norm = normalizeModelId(userModelId).toLowerCase();
+  if (/^gemini-4-/.test(norm)) return 'gemini-4-hydrogen';
+  if (/^gemini-3(?:\.\d+)?-/.test(norm)) return 'gemini-3-flash-preview';
+  if (/^gemini-2\.5-/.test(norm)) return 'gemini-2.5-flash';
+  return 'gemini-4-hydrogen';
+}
+
+export function buildCategoryClassificationPrompt(items) {
+  const validList = CATEGORIES.map((c) => `- "${c.id}": ${c.label}`).join('\n');
+  const itemLines = (items || [])
+    .map((it, idx) => {
+      const name = String(it?.name || '').trim();
+      const note = String(it?.note || '').trim();
+      return note ? `${idx + 1}. ${name} (${note})` : `${idx + 1}. ${name}`;
+    })
+    .join('\n');
+
+  return [
+    'Ordne jeden dieser österreichischen Einkaufsartikel der exakt passendsten Supermarkt-Kategorie-ID zu.',
+    'Antworte AUSSCHLIESSLICH mit einem gültigen JSON-Objekt ohne Markdown-Codeblock im Format {"<Artikelname exakt wie angegeben>": "<categoryId>"}.',
+    'Verwende NUR diese Kategorie-IDs:',
+    validList,
+    '',
+    'Regeln:',
+    '- Nutze "service_counter" NUR wenn der Artikel ausdrücklich "In Bedienung" / "Feinkost" ist.',
+    '- Apotheken-, Drogerie-, Putz- und Haushaltsartikel gehören zu "drugstore_household".',
+    '- Nutze "other" wirklich nur, wenn überhaupt keine Kategorie passt (z. B. "Abholschein", "Rezept").',
+    '',
+    'Artikel:',
+    itemLines,
+  ].join('\n');
+}
+
+export function parseCategoryClassificationResponse(rawText) {
+  let text = String(rawText ?? '').trim();
+  if (!text) return {};
+  const fenceMatch = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/i);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  }
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    text = text.slice(firstBrace, lastBrace + 1);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const clean = {};
+  for (const [name, catId] of Object.entries(parsed)) {
+    const cleanName = String(name ?? '').trim();
+    const cleanCat = String(catId ?? '').trim();
+    if (cleanName && isValidCategory(cleanCat) && cleanCat !== 'other') {
+      clean[cleanName] = cleanCat;
+    }
+  }
+  return clean;
+}
+
+/**
+ * Klassifiziert Artikel, die offline unter „Sonstiges“ gelandet wären, still im Hintergrund
+ * über das schnellste Gemini-Modell und gibt eine Map { name -> categoryId } zurück.
+ */
+export async function classifyUnknownItemsWithGemini({
+  apiKey,
+  userModel = DEFAULT_GEMINI_MODEL,
+  items = [],
+  signal,
+  timeoutMs = CLASSIFIER_TIMEOUT_MS,
+} = {}) {
+  ensureOnline();
+  const cleanKey = String(apiKey ?? '').trim();
+  if (!cleanKey || !Array.isArray(items) || items.length === 0) return {};
+
+  const model = resolveFastClassifierModel(userModel);
+  const prompt = buildCategoryClassificationPrompt(items.slice(0, 30));
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return {};
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
+    const genCfg = buildGenerationConfig(model, 'low', { maxOutputTokens: 1024 });
+    genCfg.responseMimeType = 'application/json';
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: genCfg,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) return {};
+    const json = await res.json();
+    const rawText = extractTextFromGeminiResponse(json);
+    return parseCategoryClassificationResponse(rawText);
+  } catch {
+    return {};
   } finally {
     clearTimeout(timer);
     if (signal) {

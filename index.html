@@ -53,21 +53,17 @@
       <div class="header-actions">
         <button
           type="button"
-          id="view-toggle-btn"
-          class="icon-btn view-toggle-btn"
-          aria-label="Zur Auswahlliste wechseln"
-          title="Auswahlliste"
+          id="catalog-back-btn"
+          class="catalog-back-btn"
+          aria-label="Zurück zur Einkaufsliste"
+          title="Zurück zur Einkaufsliste"
+          hidden
         >
-          <svg id="view-icon-catalog" class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-            <rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-            <rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-            <rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <svg id="view-icon-list" class="icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
-            <path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-          </svg>
-          <span id="badge-list" class="header-view-badge" hidden>0</span>
+          <span>Liste</span>
+          <span id="badge-list" class="catalog-back-count" hidden>0</span>
         </button>
 
         <button
@@ -164,6 +160,20 @@
             <circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="1.9"/>
           </svg>
           <span id="badge-photos" class="camera-badge" hidden>0</span>
+        </button>
+
+        <button
+          type="button"
+          id="catalog-new-btn"
+          class="catalog-bottom-new-btn"
+          aria-label="Zur Auswahlliste hinzufügen"
+          title="Hinzufügen"
+          hidden
+        >
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          <span>Neu</span>
         </button>
       </form>
     </div>

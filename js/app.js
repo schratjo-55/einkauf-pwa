@@ -12,6 +12,7 @@ import {
 import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import {
   VOICE_MAX_RECORDING_SEC,
+  classifyUnknownItemsWithGemini,
   fetchAvailableGeminiModels,
   prepareImagesForGemini,
   scanReceiptImages,
@@ -65,6 +66,71 @@ let voiceTimer = null;
 let voiceStartedAt = 0;
 let voiceAbortController = null;
 let voiceCancelRequested = false;
+
+// Stille automatische KI-Nachsortierung für „Sonstiges“-Artikel (v36)
+const aiCategorizeAttempted = new Set();
+let aiCategorizeInFlight = false;
+let aiCategorizeQueued = false;
+
+function collectUncategorizedOtherItems(appState) {
+  if (!appState) return [];
+  const learned = appState.learnedCategories || {};
+  const byKey = new Map();
+  for (const list of Object.values(appState.shoppingLists || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || item.category !== 'other' || item.status === 'done') continue;
+      const key = normalizeItemName(item.name);
+      if (!key || learned[key] || aiCategorizeAttempted.has(key) || byKey.has(key)) continue;
+      byKey.set(key, { name: item.name, note: item.note || '' });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+async function runAutoCategorizeOthers() {
+  if (aiCategorizeInFlight) {
+    aiCategorizeQueued = true;
+    return;
+  }
+  if (!store.hasGeminiApiKey()) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+  const state = store.getState();
+  const candidates = collectUncategorizedOtherItems(state);
+  if (candidates.length === 0) return;
+
+  for (const c of candidates) {
+    aiCategorizeAttempted.add(normalizeItemName(c.name));
+  }
+
+  aiCategorizeInFlight = true;
+  try {
+    const aiCfg = store.getAiSecrets();
+    const mapping = await classifyUnknownItemsWithGemini({
+      apiKey: aiCfg.geminiApiKey,
+      userModel: aiCfg.geminiModel,
+      items: candidates,
+    });
+    if (mapping && Object.keys(mapping).length > 0) {
+      store.applyAiCategoryUpdates(mapping);
+    }
+  } catch {
+    // Stiller Hintergrund-Helfer – niemals störende Fehlermeldung
+  } finally {
+    aiCategorizeInFlight = false;
+    if (aiCategorizeQueued) {
+      aiCategorizeQueued = false;
+      runAutoCategorizeOthers();
+    }
+  }
+}
+
+function scheduleAutoCategorizeOthers() {
+  setTimeout(() => {
+    runAutoCategorizeOthers();
+  }, 120);
+}
 
 function cleanupVoiceHardware() {
   if (voiceTimer) {
@@ -196,6 +262,7 @@ async function processRecordedVoiceBlob(audioBlob, mimeType, durationMs) {
     refreshFrozenShopOrder();
     renderApp();
     navigator.vibrate?.(18);
+    scheduleAutoCategorizeOthers();
 
     ui?.showSnackbar(formatVoiceImportMessage(res), {
       undoLabel: 'Rückgängig',
@@ -315,22 +382,25 @@ const actions = {
     resetSelectionPickMode();
     viewState.activeTab = targetTab;
     viewState.suggestionsOpen = false;
+    overlayHistory?.sync();
     if (targetTab === 'list') {
       refreshFrozenShopOrder();
     }
     renderApp();
   },
 
-  onToggleViewTab() {
-    actions.onSwitchTab(viewState.activeTab === 'catalog' ? 'list' : 'catalog');
+  onOpenCatalogAddMenu() {
+    ui.openCatalogAddMenuSheet(store.getState(), viewState);
   },
 
   onSearchInput(value) {
     viewState.searchQuery = value;
-    viewState.suggestionsOpen = viewState.activeTab === 'list' && value.trim().length > 0;
+    viewState.suggestionsOpen =
+      viewState.activeTab === 'list' && viewState.voiceState === 'idle';
     cancelCatalogSearchDebounce();
     if (viewState.activeTab === 'list') {
       renderSearchOnly();
+      overlayHistory?.sync();
       return;
     }
     ui?.syncSearchControls?.(viewState);
@@ -345,15 +415,35 @@ const actions = {
   },
 
   onSearchFocus() {
-    if (viewState.activeTab === 'list' && viewState.searchQuery.trim().length > 0) {
+    if (viewState.activeTab === 'list' && viewState.voiceState === 'idle') {
       viewState.suggestionsOpen = true;
       renderSearchOnly();
+      overlayHistory?.sync();
     }
   },
 
   onCloseSuggestions() {
+    if (!viewState.suggestionsOpen) return;
     viewState.suggestionsOpen = false;
     renderSearchOnly();
+    overlayHistory?.sync();
+    if (document.activeElement?.id === 'search-input') {
+      document.activeElement.blur();
+    }
+  },
+
+  onToggleInstantSuggestion(catalogItem) {
+    const res = store.toggleCatalogItemInShop(catalogItem);
+    if (!res) return;
+    refreshFrozenShopOrder();
+    navigator.vibrate?.(10);
+    if (res.action === 'removed') {
+      ui.showSnackbar(`„${res.removed.name}“ von Liste entfernt`, {
+        undoLabel: 'Rückgängig',
+        durationMs: 4500,
+        onUndo: () => store.restoreListSnapshot(res.clientId, res.previousList),
+      });
+    }
   },
 
   onQuickSubmit(rawValue) {
@@ -388,8 +478,10 @@ const actions = {
       refreshFrozenShopOrder();
       viewState.searchQuery = '';
       viewState.suggestionsOpen = false;
+      overlayHistory?.sync();
       renderApp();
       handleAddResultFeedback(res);
+      scheduleAutoCategorizeOthers();
       return;
     }
 
@@ -403,12 +495,14 @@ const actions = {
     refreshFrozenShopOrder();
     viewState.searchQuery = '';
     viewState.suggestionsOpen = false;
+    overlayHistory?.sync();
     renderApp();
     if (addedCount > 0) {
       ui.showSnackbar(
         addedCount === 1 ? '1 Artikel hinzugefügt' : `${addedCount} Artikel hinzugefügt`,
         { durationMs: 2400 }
       );
+      scheduleAutoCategorizeOthers();
     }
   },
 
@@ -1297,6 +1391,7 @@ const actions = {
         renderApp();
       },
     });
+    scheduleAutoCategorizeOthers();
   },
 
   onRunBulkClientsImport(rawText) {
@@ -1683,8 +1778,9 @@ async function bootstrap() {
     closePhotoViewer: () => photoViewer?.close?.(),
     isSheetOpen: () => Boolean(ui?.isSheetOpen?.()),
     closeSheet: () => ui?.closeSheet?.(),
-    isDropdownOpen: () => false,
-    closeDropdown: () => {},
+    isDropdownOpen: () =>
+      Boolean(viewState.suggestionsOpen && viewState.activeTab === 'list'),
+    closeDropdown: () => actions.onCloseSuggestions(),
     isPickModeOpen: () => Boolean(viewState.selectionPickMode),
     closePickMode: () => actions.onExitSelectionPickMode(),
   });
@@ -1746,6 +1842,7 @@ async function bootstrap() {
     await syncPhotoCounts();
     refreshFrozenShopOrder();
     renderApp();
+    scheduleAutoCategorizeOthers();
     wakeLockController?.sync();
     if (wakeLockController?.supported) {
       document.addEventListener(

@@ -33,6 +33,7 @@ import {
   getCatalogItemId,
   getCatalogScopeCounts,
   getIndirectShopNamesForItem,
+  getInstantSuggestionsForShop,
   getListForShop,
   getOpenCountForShop,
   getOrderedCategories,
@@ -319,6 +320,19 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
+}
+
+/**
+ * Zuverlässiges Ein-/Ausblenden für HTMLElement UND SVGElement
+ * (SVGElement unterstützt .hidden nicht zuverlässig in allen Browsern).
+ */
+function setElHidden(node, hidden) {
+  if (!node) return;
+  if (hidden) {
+    node.setAttribute('hidden', '');
+  } else {
+    node.removeAttribute('hidden');
+  }
 }
 
 function formatBytes(bytes) {
@@ -685,9 +699,7 @@ export function createUI(actions) {
     headerShopName: document.getElementById('header-shop-name'),
     headerShopCount: document.getElementById('header-shop-count'),
     headerOtherShopsDot: document.getElementById('header-other-shops-dot'),
-    viewToggleBtn: document.getElementById('view-toggle-btn'),
-    viewIconCatalog: document.getElementById('view-icon-catalog'),
-    viewIconList: document.getElementById('view-icon-list'),
+    catalogBackBtn: document.getElementById('catalog-back-btn'),
     badgeList: document.getElementById('badge-list'),
     menuBtn: document.getElementById('menu-btn'),
     updateBanner: document.getElementById('update-banner'),
@@ -705,6 +717,7 @@ export function createUI(actions) {
     searchClearBtn: document.getElementById('search-clear-btn'),
     quickAddBtn: document.getElementById('quick-add-btn'),
     cameraBtn: document.getElementById('camera-btn'),
+    catalogNewBtn: document.getElementById('catalog-new-btn'),
     badgePhotos: document.getElementById('badge-photos'),
     sheetRoot: document.getElementById('sheet-root'),
   };
@@ -728,10 +741,29 @@ export function createUI(actions) {
 
   dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientSwitcher());
   dom.shopSwitcherBtn?.addEventListener('click', () => actions.onOpenShopSwitcher());
-  dom.viewToggleBtn?.addEventListener('click', () => actions.onToggleViewTab());
+  dom.catalogBackBtn?.addEventListener('click', () => actions.onSwitchTab('list'));
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
+  dom.catalogNewBtn?.addEventListener('click', () => actions.onOpenCatalogAddMenu());
   dom.voiceInputBtn?.addEventListener('click', () => actions.onVoiceInputClick?.());
+
+  // Tippen außerhalb der Daumenzone schließt die Sofort-Auswahlliste sauber (v36)
+  document.addEventListener('pointerdown', (e) => {
+    if (dom.suggestionsPopover.hidden) return;
+    if (e.target.closest('.thumb-zone')) return;
+    actions.onCloseSuggestions?.();
+  });
+
+  // Beim Scrollen der Sofort-Auswahlliste Tastatur sanft einklappen für mehr Übersicht (v36)
+  dom.suggestionsPopover.addEventListener(
+    'touchmove',
+    () => {
+      if (document.activeElement === dom.searchInput) {
+        dom.searchInput.blur();
+      }
+    },
+    { passive: true }
+  );
 
   dom.searchInput.addEventListener('input', (e) => {
     actions.onSearchInput(e.target.value);
@@ -1389,8 +1421,8 @@ export function createUI(actions) {
             ? 'Abbrechen'
             : 'Per Sprache hinzufügen'
       );
-      if (dom.voiceIconMic) dom.voiceIconMic.hidden = isVoiceBusy;
-      if (dom.voiceIconStop) dom.voiceIconStop.hidden = !isVoiceBusy;
+      setElHidden(dom.voiceIconMic, isVoiceBusy);
+      setElHidden(dom.voiceIconStop, !isVoiceBusy);
     }
 
     if (isRecording) {
@@ -1482,29 +1514,21 @@ export function createUI(actions) {
       }
     }
 
-    // Ansichts-Umschalter direkt vor dem ⋮-Menü (Einkaufsliste ↔ Auswahlliste)
-    if (dom.viewToggleBtn) {
-      dom.viewToggleBtn.classList.toggle('is-catalog-active', isCatalog);
-      dom.viewToggleBtn.setAttribute(
-        'aria-label',
-        isCatalog ? 'Zur Einkaufsliste wechseln' : 'Zur Auswahlliste wechseln'
-      );
-      dom.viewToggleBtn.setAttribute(
-        'title',
-        isCatalog ? 'Zur Einkaufsliste' : 'Zur Auswahlliste'
-      );
-      if (dom.viewIconCatalog) dom.viewIconCatalog.hidden = isCatalog;
-      if (dom.viewIconList) dom.viewIconList.hidden = !isCatalog;
+    // Zurück-zur-Liste-Button NUR in der Katalog-Verwaltung sichtbar (v36)
+    if (dom.catalogBackBtn) {
+      setElHidden(dom.catalogBackBtn, !isCatalog);
       if (dom.badgeList) {
         dom.badgeList.textContent = String(listBadgeCount);
-        dom.badgeList.hidden = !(isCatalog && listBadgeCount > 0);
+        setElHidden(dom.badgeList, !(isCatalog && listBadgeCount > 0));
       }
     }
 
     dom.quickInputForm.hidden = false;
+    setElHidden(dom.cameraBtn, isCatalog);
+    setElHidden(dom.catalogNewBtn, !isCatalog);
 
-    if (dom.inputIconAdd) dom.inputIconAdd.hidden = !isList;
-    if (dom.inputIconSearch) dom.inputIconSearch.hidden = isList;
+    setElHidden(dom.inputIconAdd, !isList);
+    setElHidden(dom.inputIconSearch, isList);
 
     dom.searchInput.placeholder = isList
       ? 'Artikel hinzufügen…'
@@ -1515,29 +1539,101 @@ export function createUI(actions) {
     syncSearchControls(viewState);
   }
 
-  // --- Rendering: Suchvorschläge-Popover (Tab Einkaufsliste) ---
+  // --- Rendering: Suchvorschläge- & Sofort-Auswahllisten-Popover (Einkaufsliste, v36) ---
 
   function renderSuggestions(state, viewState) {
+    if (viewState.activeTab !== 'list' || !viewState.suggestionsOpen) {
+      dom.suggestionsPopover.hidden = true;
+      dom.suggestionsPopover.classList.remove('is-instant-mode');
+      dom.suggestionsPopover.replaceChildren();
+      return;
+    }
+
     const q = viewState.searchQuery.trim();
-    if (viewState.activeTab !== 'list' || !q || !viewState.suggestionsOpen) {
-      dom.suggestionsPopover.hidden = true;
-      dom.suggestionsPopover.replaceChildren();
-      return;
-    }
-
-    const draft = extractQuickSearchDraft(q);
-    if (!draft) {
-      dom.suggestionsPopover.hidden = true;
-      dom.suggestionsPopover.replaceChildren();
-      return;
-    }
-
     const activeClient =
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
     const activeShop = getActiveShop(state.activeClientId);
     const complexity = getUiComplexityState(state);
     const shopList = getListForShop(state.activeClientId, activeShop.id);
     const frag = document.createDocumentFragment();
+
+    // Leeres Eingabefeld im Fokus -> sofort die Auswahlliste des aktiven Geschäfts anbieten (v36)
+    if (!q) {
+      const instant = getInstantSuggestionsForShop(
+        state,
+        state.activeClientId,
+        activeShop.id
+      );
+      if (!instant.items || instant.items.length === 0) {
+        dom.suggestionsPopover.hidden = true;
+        dom.suggestionsPopover.classList.remove('is-instant-mode');
+        dom.suggestionsPopover.replaceChildren();
+        return;
+      }
+
+      const popHeader = el('div', 'suggestions-header');
+      const titleWrap = el('span', 'suggestions-header-title');
+      titleWrap.append(
+        el('span', '', `Auswahlliste · ${instant.scopeLabel}`),
+        el('span', 'suggestions-header-count', `(${instant.items.length})`)
+      );
+      const closePopBtn = el('button', 'suggestions-close-btn');
+      closePopBtn.type = 'button';
+      closePopBtn.setAttribute('aria-label', 'Vorschläge schließen');
+      closePopBtn.appendChild(ICONS.close());
+      closePopBtn.addEventListener('click', () => actions.onCloseSuggestions?.());
+      popHeader.append(titleWrap, closePopBtn);
+      frag.appendChild(popHeader);
+
+      const listBody = el('div', 'suggestions-body');
+      for (const item of instant.items) {
+        const onList = findListItemForCatalog(shopList, item);
+        const isOpen = Boolean(onList && onList.status === 'open');
+        const btn = el(
+          'button',
+          isOpen ? 'suggestion-item is-instant is-on-list' : 'suggestion-item is-instant'
+        );
+        btn.type = 'button';
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', String(isOpen));
+
+        const textWrap = el('div', 'suggestion-text');
+        textWrap.appendChild(el('span', 'suggestion-name', item.name));
+        if (item.note) {
+          textWrap.appendChild(el('span', 'suggestion-meta', item.note));
+        }
+
+        const checkCircle = el('span', 'suggestion-check-circle');
+        checkCircle.setAttribute('aria-hidden', 'true');
+        if (isOpen) {
+          checkCircle.appendChild(ICONS.check());
+        }
+
+        btn.append(textWrap, checkCircle);
+        btn.addEventListener('click', () => {
+          actions.onToggleInstantSuggestion?.(item);
+        });
+        listBody.appendChild(btn);
+      }
+
+      frag.appendChild(listBody);
+      const prevBody = dom.suggestionsPopover.querySelector('.suggestions-body');
+      const prevScroll = prevBody ? prevBody.scrollTop : 0;
+      dom.suggestionsPopover.classList.add('is-instant-mode');
+      dom.suggestionsPopover.replaceChildren(frag);
+      dom.suggestionsPopover.hidden = false;
+      const nextBody = dom.suggestionsPopover.querySelector('.suggestions-body');
+      if (nextBody) nextBody.scrollTop = prevScroll;
+      return;
+    }
+
+    dom.suggestionsPopover.classList.remove('is-instant-mode');
+    const draft = extractQuickSearchDraft(q);
+    if (!draft) {
+      dom.suggestionsPopover.hidden = true;
+      dom.suggestionsPopover.replaceChildren();
+      return;
+    }
 
     if (draft.isMultiEntry) {
       const multiBtn = el('button', 'suggestion-item is-create');
@@ -2013,14 +2109,6 @@ export function createUI(actions) {
       emptyCenter.appendChild(el('span', 'empty-minimal-label', 'Liste ist leer'));
       view.appendChild(emptyCenter);
 
-      const shortcutWrap = el('div', 'empty-catalog-shortcut');
-      const toCatalogBtn = el('button', 'empty-catalog-pill');
-      toCatalogBtn.type = 'button';
-      toCatalogBtn.append(ICONS.grid(), el('span', '', 'Auswahlliste öffnen'));
-      toCatalogBtn.addEventListener('click', () => actions.onSwitchTab('catalog'));
-      shortcutWrap.appendChild(toCatalogBtn);
-      view.appendChild(shortcutWrap);
-
       const completeSection = buildBottomActionSection();
       if (completeSection) {
         view.appendChild(completeSection);
@@ -2415,27 +2503,6 @@ export function createUI(actions) {
       }
 
       stickyHeader.appendChild(scopeBar);
-
-      // Schlanke Aktionszeile (~36 px) bei bereits befüllter Geschäfts- oder Personen-Auswahlliste
-      const hasCuratedItemsInActiveScope =
-        (effectiveScope === 'shop' && counts.shop > 0) ||
-        (effectiveScope === 'client' && counts.client > 0);
-      if (hasCuratedItemsInActiveScope) {
-        const curateBar = el('div', 'catalog-curate-bar');
-        const curateLabel =
-          effectiveScope === 'shop'
-            ? `Auswahlliste „${activeShop.name}“`
-            : `Auswahlliste „${activeClient.name}“`;
-        const curateBtn = el('button', 'catalog-curate-btn');
-        curateBtn.type = 'button';
-        curateBtn.append(ICONS.plus(), el('span', '', 'Aus Gesamt'));
-        curateBtn.setAttribute('aria-label', `${curateLabel} aus Gesamtkatalog auswählen`);
-        curateBtn.addEventListener('click', () =>
-          actions.onEnterSelectionPickMode(effectiveScope)
-        );
-        curateBar.append(el('span', 'catalog-curate-hint', curateLabel), curateBtn);
-        stickyHeader.appendChild(curateBar);
-      }
     }
 
     const toolbar = el('div', 'catalog-toolbar');
@@ -2481,14 +2548,7 @@ export function createUI(actions) {
       onReorder: (orderedCategoryIds) => actions.onReorderCategories(orderedCategoryIds),
     });
 
-    const addNewBtn = el('button', 'catalog-add-btn');
-    addNewBtn.type = 'button';
-    addNewBtn.append(ICONS.plus(), el('span', '', 'Neu'));
-    addNewBtn.addEventListener('click', () =>
-      actions.onOpenNewCatalogItem(viewState.searchQuery.trim())
-    );
-
-    toolbar.append(strip, addNewBtn);
+    toolbar.append(strip);
     stickyHeader.appendChild(toolbar);
 
     if (isUnusedView) {
@@ -5316,8 +5376,8 @@ export function createUI(actions) {
         desc: 'Rechts wischen hakt ab (oder öffnet wieder); links wischen markiert in der Einkaufsliste als „Ausverkauft“ bzw. entfernt in einer Geschäfts-/Personen-Auswahlliste nur dort.',
       },
       {
-        title: 'Person, Geschäft, Sprache & Kamera',
-        desc: 'Oben sitzen Personen- und Geschäfts-Dropdown nebeneinander; links vor ⋮ wechselst du zwischen Einkaufsliste & Auswahlliste. Unten im Feld startet 🎤 die Spracheingabe; über 📷 kannst du Zettel per KI auslesen, als Foto merken oder Textlisten einfügen.',
+        title: 'Sofort-Auswahlliste, Sprache & Kamera',
+        desc: 'Tippe auf „+ Artikel hinzufügen…“, um sofort die Auswahlliste des Geschäfts per 1-Tap anzuklicken (oder loszutippen). Über 🎤 diktierst du Artikel direkt auf die Liste, über 📷 liest du Zettel per KI aus oder speicherst Foto-Zettel. Den Gesamtkatalog verwaltest du unter ⋮ → Katalog.',
       },
       {
         title: '⋮⋮-Griff & Geschäft wechseln',
@@ -5425,6 +5485,106 @@ export function createUI(actions) {
         actions.onOpenBulkImportSheet();
       });
       body.appendChild(textListBtn);
+    });
+  }
+
+  // --- Bottom-Sheet: Zur Auswahlliste hinzufügen (+ Neu in Katalog-Verwaltung, v36) ---
+
+  function openCatalogAddMenuSheet(state, viewState = {}) {
+    const aiReady = hasGeminiApiKey();
+    const complexity = getUiComplexityState(state);
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    const activeShop = getActiveShop(state.activeClientId);
+    const hasNamedShop = activeShop && activeShop.id !== DEFAULT_SHOP_ID;
+    const scope = complexity.isSimpleMode
+      ? 'all'
+      : viewState.catalogScope === 'shop' && !hasNamedShop
+        ? 'client'
+        : viewState.catalogScope || 'all';
+    const sheetTitle =
+      scope === 'shop'
+        ? `Zu „${activeShop.name}“ hinzufügen`
+        : scope === 'client'
+          ? `Zu „${activeClient.name}“ hinzufügen`
+          : 'Zum Katalog hinzufügen';
+
+    openSheet(sheetTitle, (body, close) => {
+      const list = el('div', 'capture-action-list');
+
+      function addCard({ icon, title, desc, primary = false, onClick }) {
+        const card = el(
+          'button',
+          primary ? 'capture-action-card is-primary' : 'capture-action-card'
+        );
+        card.type = 'button';
+
+        const iconBox = el('span', 'capture-action-icon');
+        iconBox.setAttribute('aria-hidden', 'true');
+        iconBox.appendChild(icon);
+
+        const textWrap = el('span', 'capture-action-text');
+        textWrap.append(
+          el('span', 'capture-action-title', title),
+          el('span', 'capture-action-desc', desc)
+        );
+
+        card.append(iconBox, textWrap);
+        card.addEventListener('click', () => {
+          close();
+          onClick();
+        });
+        list.appendChild(card);
+      }
+
+      addCard({
+        icon: ICONS.plus(),
+        title: 'Einzelnen Artikel anlegen',
+        desc: 'Neuen Artikel mit Kategorie, Einheit & optionaler Notiz speichern',
+        primary: true,
+        onClick: () => {
+          actions.onOpenNewCatalogItem(viewState.searchQuery?.trim() || '');
+        },
+      });
+
+      addCard({
+        icon: ICONS.sparkle(),
+        title: 'Foto mit KI auslesen',
+        desc: aiReady
+          ? 'Artikel von 1 oder mehreren Fotos direkt in diese Auswahlliste einlesen'
+          : 'Gemini API-Key einrichten, um Fotos automatisch auszulesen',
+        primary: false,
+        onClick: () => {
+          actions.onStartAiPhotoCapture({ keepPhotos: false });
+        },
+      });
+
+      addCard({
+        icon: ICONS.clipboard(),
+        title: 'Textliste einfügen',
+        desc: 'Mehrere Artikel aus der Zwischenablage in den Katalog übernehmen',
+        primary: false,
+        onClick: () => {
+          actions.onOpenBulkImportSheet();
+        },
+      });
+
+      if (!complexity.isSimpleMode && (scope === 'shop' || scope === 'client')) {
+        addCard({
+          icon: ICONS.assign(),
+          title: 'Aus Gesamtkatalog zuordnen',
+          desc:
+            scope === 'shop'
+              ? `Vorhandene Artikel per 1-Tap zu „${activeShop.name}“ hinzufügen`
+              : `Vorhandene Artikel per 1-Tap zu „${activeClient.name}“ hinzufügen`,
+          primary: false,
+          onClick: () => {
+            actions.onEnterSelectionPickMode(scope);
+          },
+        });
+      }
+
+      body.appendChild(list);
     });
   }
 
@@ -5744,11 +5904,11 @@ export function createUI(actions) {
       state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
 
     openSheet('Menü', (body, close) => {
-      // Sektion „Verwalten“ (kompakte 3-Spalten-Buttonreihe)
+      // Sektion „Verwalten“ (kompaktes 2×2-Raster inkl. Katalog, v36)
       const manageField = el('div', 'form-field');
       manageField.appendChild(el('span', 'form-label', 'Verwalten'));
 
-      const manageRow = el('div', 'sheet-actions-row is-3col');
+      const manageGrid = el('div', 'menu-manage-grid');
       const manageClientsBtn = el('button', 'btn btn-secondary', 'Personen');
       manageClientsBtn.type = 'button';
       manageClientsBtn.addEventListener('click', () => {
@@ -5771,8 +5931,20 @@ export function createUI(actions) {
         openCategoriesSheet(state);
       });
 
-      manageRow.append(manageClientsBtn, manageShopsBtn, manageCategoriesBtn);
-      manageField.appendChild(manageRow);
+      const manageCatalogBtn = el('button', 'btn btn-secondary', 'Katalog');
+      manageCatalogBtn.type = 'button';
+      manageCatalogBtn.addEventListener('click', () => {
+        close();
+        actions.onSwitchTab('catalog');
+      });
+
+      manageGrid.append(
+        manageClientsBtn,
+        manageShopsBtn,
+        manageCategoriesBtn,
+        manageCatalogBtn
+      );
+      manageField.appendChild(manageGrid);
       body.appendChild(manageField);
 
       body.appendChild(el('div', 'divider'));
@@ -5881,8 +6053,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v35`
-          : `Speicher: ${persistLabel} · v35`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v36`
+          : `Speicher: ${persistLabel} · v36`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -5939,6 +6111,7 @@ export function createUI(actions) {
     openAssignSelectionsSheet,
     openBulkImportSheet,
     openCaptureMenuSheet,
+    openCatalogAddMenuSheet,
     openAiSettingsSheet,
     openBackupImportConfirmSheet,
     openResetSheet,

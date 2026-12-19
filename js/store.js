@@ -5996,3 +5996,130 @@ export function importBulkEntries(
   }
   return result;
 }
+
+/**
+ * Liefert die sofortige Auswahlliste für das Fokus-Popover beim Antippen von
+ * „+ Artikel hinzufügen…“ (v36):
+ * - Aktives benanntes Geschäft, sofern es Einträge hat
+ * - sonst Klienten-Auswahlliste, sofern vorhanden
+ * - sonst Gesamtkatalog
+ * Immer stabil alphabetisch (de-AT) sortiert, damit Artikel beim Mehrfach-Tap nicht springen.
+ */
+export function getInstantSuggestionsForShop(
+  appState,
+  clientId = appState?.activeClientId,
+  shopId = undefined
+) {
+  if (!appState || !Array.isArray(appState.clients) || appState.clients.length === 0) {
+    return { scope: 'all', scopeLabel: 'Auswahlliste', items: [] };
+  }
+  const client =
+    appState.clients.find((c) => c.id === clientId) || appState.clients[0];
+  const resolvedShopId = shopId || client.activeShopId || DEFAULT_SHOP_ID;
+  const shop =
+    (client.shops || []).find((s) => s.id === resolvedShopId) ||
+    (client.shops || [])[0] || { id: DEFAULT_SHOP_ID, name: DEFAULT_SHOP_NAME };
+
+  if (shop.id !== DEFAULT_SHOP_ID) {
+    const shopItems = filterCatalogByScope(appState, client.id, shop.id, 'shop');
+    if (shopItems.length > 0) {
+      return {
+        scope: 'shop',
+        scopeLabel: shop.name,
+        items: shopItems.sort((a, b) => compareDeAT(a.name, b.name)),
+      };
+    }
+  }
+
+  const clientItems = filterCatalogByScope(appState, client.id, shop.id, 'client');
+  if (clientItems.length > 0) {
+    return {
+      scope: 'client',
+      scopeLabel: client.name,
+      items: clientItems.sort((a, b) => compareDeAT(a.name, b.name)),
+    };
+  }
+
+  return {
+    scope: 'all',
+    scopeLabel: 'Katalog',
+    items: mergeCatalogForClient(appState, client.id).sort((a, b) => compareDeAT(a.name, b.name)),
+  };
+}
+
+/**
+ * Wendet im Hintergrund ermittelte KI-Kategorien (für bisherige „Sonstiges“-Artikel)
+ * atomar an: lernt sie dauerhaft in learnedCategories und aktualisiert offene Listen-
+ * sowie Grund-/Klientenkatalog-Einträge, die bisher auf 'other' standen (v36).
+ */
+export function applyLearnedCategoryUpdates(appState, categoryByName) {
+  if (!appState || !categoryByName || typeof categoryByName !== 'object') {
+    return { updatedCount: 0 };
+  }
+  const normalizedUpdates = new Map();
+  for (const [rawName, rawCat] of Object.entries(categoryByName)) {
+    const key = normalizeItemName(rawName);
+    if (!key || !isValidCategory(rawCat) || rawCat === 'other') continue;
+    normalizedUpdates.set(key, rawCat);
+  }
+  if (normalizedUpdates.size === 0) return { updatedCount: 0 };
+
+  if (!appState.learnedCategories || typeof appState.learnedCategories !== 'object') {
+    appState.learnedCategories = {};
+  }
+
+  let updatedCount = 0;
+  for (const [key, cat] of normalizedUpdates.entries()) {
+    if (!isValidCategory(appState.learnedCategories[key])) {
+      appState.learnedCategories[key] = cat;
+      updatedCount += 1;
+    }
+  }
+
+  const now = Date.now();
+  for (const list of Object.values(appState.shoppingLists || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || item.category !== 'other') continue;
+      const key = normalizeItemName(item.name);
+      const nextCat = normalizedUpdates.get(key);
+      if (nextCat) {
+        item.category = nextCat;
+        item.updatedAt = now;
+        updatedCount += 1;
+      }
+    }
+  }
+
+  for (const baseItem of appState.baseCatalog || []) {
+    if (!baseItem || baseItem.category !== 'other') continue;
+    const key = normalizeItemName(baseItem.name);
+    const nextCat = normalizedUpdates.get(key);
+    if (nextCat) {
+      baseItem.category = nextCat;
+      baseItem.updatedAt = now;
+      updatedCount += 1;
+    }
+  }
+
+  for (const cliItem of appState.clientCatalog || []) {
+    if (!cliItem || cliItem.category !== 'other') continue;
+    const key = normalizeItemName(cliItem.name);
+    const nextCat = normalizedUpdates.get(key);
+    if (nextCat) {
+      cliItem.category = nextCat;
+      cliItem.updatedAt = now;
+      updatedCount += 1;
+    }
+  }
+
+  return { updatedCount };
+}
+
+export function applyAiCategoryUpdates(categoryByName) {
+  const res = applyLearnedCategoryUpdates(state, categoryByName);
+  if (res.updatedCount > 0) {
+    commit();
+  }
+  return res;
+}
