@@ -14,6 +14,7 @@ import {
   VOICE_MAX_RECORDING_SEC,
   classifyUnknownItemsWithGemini,
   fetchAvailableGeminiModels,
+  parseVoiceCommandResult,
   prepareImagesForGemini,
   scanReceiptImages,
   selectAudioMimeType,
@@ -240,15 +241,87 @@ async function processRecordedVoiceBlob(audioBlob, mimeType, durationMs) {
       signal: voiceAbortController.signal,
     });
 
-    const scannedText = String(result?.text || '').trim();
-    if (!scannedText) {
-      ui?.showSnackbar('Keine Einkaufsartikel erkannt – bitte deutlich sprechen.', {
+    const cmd = parseVoiceCommandResult(result?.text || '');
+    if (cmd.kind === 'empty') {
+      ui?.showSnackbar('Keinen Sprachbefehl oder Artikel erkannt – bitte deutlich sprechen.', {
         durationMs: 3000,
       });
       return;
     }
 
-    const res = store.importBulkEntries(scannedText, 'shopping_list');
+    // Sprachbefehl B: Person und/oder Geschäft anlegen bzw. dorthin wechseln (v42)
+    if (cmd.kind === 'navigate_or_create') {
+      const targetRes = store.ensureAndSelectVoiceTarget(cmd.clientName, cmd.shopName);
+      if (!targetRes) return;
+      syncCatalogScopeFallback();
+      refreshFrozenShopOrder();
+      renderApp();
+      navigator.vibrate?.(18);
+
+      const parts = [];
+      if (targetRes.createdClient) {
+        parts.push(`Person „${targetRes.client.name}“ angelegt`);
+      }
+      if (targetRes.createdShop) {
+        parts.push(`Geschäft „${targetRes.shop.name}“ angelegt`);
+      }
+      const msg =
+        parts.length > 0
+          ? `${parts.join(' & ')} & ausgewählt`
+          : targetRes.hasExplicitShop
+            ? `Gewechselt zu ${targetRes.client.name} · ${targetRes.shop.name}`
+            : `Gewechselt zu ${targetRes.client.name}`;
+
+      ui?.showSnackbar(msg, {
+        undoLabel: targetRes.createdClient || targetRes.createdShop ? 'Rückgängig' : undefined,
+        durationMs: targetRes.createdClient || targetRes.createdShop ? 4500 : 2400,
+        onUndo:
+          targetRes.createdClient || targetRes.createdShop
+            ? () => {
+                store.restoreCatalogSnapshot(targetRes.snapshot);
+                syncCatalogScopeFallback();
+                refreshFrozenShopOrder();
+                renderApp();
+              }
+            : undefined,
+      });
+      return;
+    }
+
+    // Sprachbefehl C: Ziel-Person/Geschäft vorbereiten & Scan-Sheet für 1-Tap-Kamera öffnen (v42)
+    if (cmd.kind === 'scan_photo') {
+      const targetRes = store.ensureAndSelectVoiceTarget(cmd.clientName, cmd.shopName);
+      syncCatalogScopeFallback();
+      refreshFrozenShopOrder();
+      renderApp();
+      navigator.vibrate?.(18);
+
+      const activeClient = targetRes?.client || store.getActiveClient();
+      const activeShop = targetRes?.shop || store.getActiveShop();
+      const targetTitle =
+        targetRes?.hasExplicitShop && activeShop && activeShop.id !== store.DEFAULT_SHOP_ID
+          ? `Zettel scannen · ${activeClient?.name} / ${activeShop.name}`
+          : activeClient
+            ? `Zettel scannen · ${activeClient.name}`
+            : 'Zettel scannen';
+      const createdHints = [];
+      if (targetRes?.createdClient) createdHints.push(`Neue Person „${targetRes.client.name}“ angelegt`);
+      if (targetRes?.createdShop) createdHints.push(`neues Geschäft „${targetRes.shop.name}“ angelegt`);
+      const subtitle =
+        createdHints.length > 0
+          ? `${createdHints.join(', ')} – jetzt Kamera starten.`
+          : 'Ziel ist ausgewählt – einfach auf „Kamera jetzt starten“ tippen.';
+
+      ui?.openCaptureMenuSheet({
+        title: targetTitle,
+        subtitle,
+        defaultKeepPhotos: cmd.keepPhotos,
+        voiceTriggered: true,
+      });
+      return;
+    }
+
+    const res = store.importBulkEntries(cmd.bulkText, 'shopping_list');
     const createdClientCount = Array.isArray(res?.createdClients)
       ? res.createdClients.length
       : 0;

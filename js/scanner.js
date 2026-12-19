@@ -666,26 +666,34 @@ export function buildVoiceInputPrompt({
       : '';
 
   const lines = [
-    'Höre diese kurze gesprochene Sprachnachricht auf österreichischem Deutsch für eine Einkaufsliste an und wandle die genannten Artikel direkt in eine saubere Artikelliste um.',
+    'Höre diese kurze gesprochene Sprachnachricht auf österreichischem Deutsch für eine Einkaufsliste an und wandle sie in das passende EinkaufsApp-Format um.',
     '',
-    'Gib AUSSCHLIESSLICH die fertige Artikelliste als reinen Text zurück — KEINE Einleitung, KEINE Erklärung, KEINE Markdown-Codeblöcke (```), KEINE Aufzählungszeichen (- oder •).',
-    'Falls keine Einkaufsartikel gesprochen wurden (nur Stille oder Hintergrundgeräusche), gib exakt eine leere Antwort zurück.',
+    'Gib AUSSCHLIESSLICH die fertigen Befehls-/Artikelzeilen als reinen Text zurück — KEINE Einleitung, KEINE Erklärung, KEINE Markdown-Codeblöcke (```), KEINE Aufzählungszeichen (- oder •).',
+    'Falls weder Artikel, noch Personen/Geschäfte, noch ein Scan-Befehl gesprochen wurden (nur Stille oder Hintergrundgeräusche), gib exakt eine leere Antwort zurück.',
     '',
-    'FORMATREGELN:',
-    '1. Personen-Überschrift NUR wenn der Sprecher ausdrücklich eine Person nennt (z. B. "für die Oma", "für Frau Huber"):',
-    '   @ Personenname',
-    '   (Wenn keine Person genannt wird, KEINE @-Zeile ausgeben.)',
-    '2. Geschäfts-Überschrift NUR wenn der Sprecher ausdrücklich ein Geschäft oder eine Apotheke nennt (z. B. "bei Billa Plus", "vom Spar", "Apotheke"):',
-    '   # Geschäftsname',
-    '   (Wenn kein Geschäft genannt wird, KEINE #-Zeile ausgeben.)',
-    '   Wichtige Geschäfts-/Kassahinweise (z. B. "Hinweis: 3x3 Pickerl 25%", "2 Rechnungen", "Leergut mitnehmen") als eigene Zeile mit "! " ausgeben (z. B. "! 3×3 Pickerl 25 % (2 Rechnungen)").',
-    '3. Pro Artikel GENAU EINE Zeile im Format:',
-    '   Menge Einheit Artikelname (Notiz)',
-    '   - Erlaubte Einheiten: Stk. (oder mit 2x / weglassen bei 1), dag, g, kg, Pkg., l',
-    '   - Gesprochene Zahlen & Einheiten sauber umwandeln: "zwei Liter Milch" -> "2 l Milch", "dreihundert Gramm Beinschinken in Bedienung" -> "300 g Beinschinken (In Bedienung)", "ein halbes Kilo Topfen" -> "0,5 kg Topfen", "fünfzehn Deka Extrawurst" -> "15 dag Extrawurst", "zwei Packungen Salami" -> "2 Pkg. Salami", "sechs Semmeln" -> "6x Semmeln".',
-    '   - Österreichische Begriffe exakt beibehalten (Paradeiser, Erdäpfel, Topfen, Schlagobers, Beinschinken, Kornspitz, Krapfen, Semmeln, dag).',
-    '   - WICHTIG: Wenn "in Bedienung", "Bedienung", "Feinkost", "Theke" oder "dünne Scheiben" gesagt wird, unbedingt "(In Bedienung)" in die Klammer-Notiz schreiben (landet automatisch in Feinkost).',
-    '   - Füllwörter und Höflichkeitsfloskeln ("bitte", "ich brauche noch", "schreib auf", "ähm", "und dann noch") weglassen.',
+    'MÖGLICHE SPRACHBEFEHLE:',
+    'A) EINKAUFSARTIKEL HINZUFÜGEN:',
+    '   1. Personen-Überschrift NUR wenn ausdrücklich eine Person genannt wird (z. B. "für die Oma", "für Frau Huber"):',
+    '      @ Personenname',
+    '   2. Geschäfts-Überschrift NUR wenn ausdrücklich ein Geschäft oder eine Apotheke genannt wird (z. B. "bei Billa Plus", "vom Spar", "Apotheke"):',
+    '      # Geschäftsname',
+    '   3. Wichtige Geschäfts-/Kassahinweise (z. B. "Hinweis: 3x3 Pickerl 25%", "2 Rechnungen", "Leergut mitnehmen") als eigene Zeile mit "! " ausgeben (z. B. "! 3×3 Pickerl 25 % (2 Rechnungen)").',
+    '   4. Pro Artikel GENAU EINE Zeile im Format: Menge Einheit Artikelname (Notiz)',
+    '      - Erlaubte Einheiten: Stk. (oder mit 2x / weglassen bei 1), dag, g, kg, Pkg., l',
+    '      - Gesprochene Zahlen & Einheiten sauber umwandeln: "zwei Liter Milch" -> "2 l Milch", "dreihundert Gramm Beinschinken in Bedienung" -> "300 g Beinschinken (In Bedienung)", "ein halbes Kilo Topfen" -> "0,5 kg Topfen", "fünfzehn Deka Extrawurst" -> "15 dag Extrawurst", "zwei Packungen Salami" -> "2 Pkg. Salami", "sechs Semmeln" -> "6x Semmeln".',
+    '      - Österreichische Begriffe exakt beibehalten (Paradeiser, Erdäpfel, Topfen, Schlagobers, Beinschinken, Kornspitz, Krapfen, Semmeln, dag).',
+    '      - WICHTIG: Wenn "in Bedienung", "Bedienung", "Feinkost", "Theke" oder "dünne Scheiben" gesagt wird, unbedingt "(In Bedienung)" in die Klammer-Notiz schreiben (landet automatisch in Feinkost).',
+    '      - Füllwörter und Höflichkeitsfloskeln ("bitte", "ich brauche noch", "schreib auf", "ähm", "und dann noch") weglassen.',
+    '',
+    'B) NEUE PERSON ODER GESCHÄFT ANLEGEN / WECHSELN (ohne Artikel):',
+    '   - z. B. "Neue Person Frau Berger anlegen" oder "Wechsle zu Oma" -> gib NUR "@ Frau Berger" bzw. "@ Oma" aus.',
+    '   - z. B. "Bei Oma das Geschäft Apotheke anlegen" -> gib NUR "@ Oma" und in der nächsten Zeile "# Apotheke" aus.',
+    '',
+    'C) EINKAUFSZETTEL ABFOTOGRAFIEREN / PER KI IMPORTIEREN:',
+    '   - Wenn der Sprecher sagt, er möchte einen Einkaufszettel fotografieren, scannen oder importieren (z. B. "Importiere den folgenden Einkaufszettel für Frau Berger bei Billa Plus", "Zettel scannen für Zehetner", "Foto scannen für Oma"):',
+    '     Gib zuerst optional "@ Personenname" (falls genannt) und optional "# Geschäftsname" (falls genannt) aus, und in der letzten Zeile exakt:',
+    '     ::SCAN_PHOTO::',
+    '     (Wenn zusätzlich ausdrücklich gesagt wird "und Foto behalten" / "als Zettel speichern", schreibe stattdessen ::SCAN_PHOTO_KEEP::)',
   ];
 
   if (clientHint || shopHint || activeClientName || activeShopName) {
@@ -699,6 +707,92 @@ export function buildVoiceInputPrompt({
   }
 
   return lines.join('\n');
+}
+
+/**
+ * Interpretiert die bereinigte Antwort von transcribeVoiceShoppingAudio (v42):
+ * - 'scan_photo': Sprachbefehl „Zettel scannen/importieren für [Person] [Geschäft]“
+ * - 'navigate_or_create': Reine Personen-/Geschäfts-Anlage oder Wechsel ohne Artikel
+ * - 'import_items': Reguläre Artikel- und/oder Hinweis-Zeilen
+ * - 'empty': Nichts erkannt
+ */
+const VOICE_SCAN_MARKER_RE = /^::\s*SCAN(?:_PHOTO)?(_KEEP)?\s*::$/i;
+const VOICE_CLIENT_LINE_RE = /^@\s*(.+)$/;
+const VOICE_SHOP_LINE_RE = /^#{1,3}\s+(.+?)\s*[:#]*$/;
+
+export function parseVoiceCommandResult(rawText) {
+  const cleaned = cleanScannedBulkText(rawText);
+  if (!cleaned) {
+    return {
+      kind: 'empty',
+      clientName: null,
+      shopName: null,
+      keepPhotos: false,
+      bulkText: '',
+    };
+  }
+
+  const lines = cleaned.split('\n');
+  let wantsScan = false;
+  let keepPhotos = false;
+  let clientName = null;
+  let shopName = null;
+  const remainingLines = [];
+  let nonHeaderLineCount = 0;
+
+  for (const line of lines) {
+    const scanMatch = line.match(VOICE_SCAN_MARKER_RE);
+    if (scanMatch) {
+      wantsScan = true;
+      if (scanMatch[1]) keepPhotos = true;
+      continue;
+    }
+    remainingLines.push(line);
+
+    const clientMatch = line.match(VOICE_CLIENT_LINE_RE);
+    if (clientMatch) {
+      const name = clientMatch[1].replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+      if (name && !clientName) clientName = name;
+      continue;
+    }
+
+    const shopMatch = line.match(VOICE_SHOP_LINE_RE);
+    if (shopMatch) {
+      const name = shopMatch[1].replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+      if (name && !shopName) shopName = name;
+      continue;
+    }
+
+    nonHeaderLineCount += 1;
+  }
+
+  if (wantsScan) {
+    return {
+      kind: 'scan_photo',
+      clientName,
+      shopName,
+      keepPhotos,
+      bulkText: remainingLines.join('\n'),
+    };
+  }
+
+  if (nonHeaderLineCount === 0 && (clientName || shopName)) {
+    return {
+      kind: 'navigate_or_create',
+      clientName,
+      shopName,
+      keepPhotos: false,
+      bulkText: remainingLines.join('\n'),
+    };
+  }
+
+  return {
+    kind: 'import_items',
+    clientName,
+    shopName,
+    keepPhotos: false,
+    bulkText: remainingLines.join('\n'),
+  };
 }
 
 /**

@@ -6348,3 +6348,99 @@ export function applyAiCategoryUpdates(categoryByName) {
   }
   return res;
 }
+
+/**
+ * Legt per Sprachbefehl genannte Person und/oder Geschäft (falls noch nicht vorhanden) an
+ * und schaltet direkt auf dieses Ziel um — inkl. Snapshot für 4,5-s-Undo (v42).
+ */
+export function applyEnsureAndSelectVoiceTarget(appState, clientName = null, shopName = null) {
+  if (!appState || !Array.isArray(appState.clients) || appState.clients.length === 0) {
+    return null;
+  }
+
+  const snapshot = {
+    baseCatalog: cloneDeep(appState.baseCatalog || []),
+    clientCatalog: cloneDeep(appState.clientCatalog || []),
+    shoppingLists: cloneDeep(appState.shoppingLists || {}),
+    clients: cloneDeep(appState.clients || []),
+    activeClientId: appState.activeClientId,
+  };
+
+  let createdClient = false;
+  let createdShop = false;
+  const now = Date.now();
+
+  const cleanClient = typeof clientName === 'string'
+    ? clientName.replace(/\s+/g, ' ').trim().slice(0, 40).trim()
+    : '';
+  const cleanShop = typeof shopName === 'string'
+    ? shopName.replace(/\s+/g, ' ').trim().slice(0, 40).trim()
+    : '';
+
+  let targetClient =
+    appState.clients.find((c) => c.id === appState.activeClientId) || appState.clients[0];
+
+  if (cleanClient) {
+    const existingClient = appState.clients.find((c) => sameNameDeAT(c.name, cleanClient));
+    if (existingClient) {
+      targetClient = existingClient;
+    } else {
+      const nextColor =
+        CLIENT_COLORS[appState.clients.length % CLIENT_COLORS.length] || CLIENT_COLORS[0];
+      targetClient = {
+        id: createId('client'),
+        name: cleanClient,
+        color: nextColor,
+        shops: createDefaultShops(),
+        activeShopId: DEFAULT_SHOP_ID,
+        selectionIds: [],
+        createdAt: now,
+      };
+      appState.clients.push(targetClient);
+      appState.shoppingLists[targetClient.id] = [];
+      createdClient = true;
+    }
+    appState.activeClientId = targetClient.id;
+  }
+
+  if (!Array.isArray(targetClient.shops) || targetClient.shops.length === 0) {
+    targetClient.shops = createDefaultShops();
+  }
+
+  let targetShop =
+    targetClient.shops.find((s) => s.id === targetClient.activeShopId) ||
+    targetClient.shops[0];
+
+  if (cleanShop) {
+    const existingShop = targetClient.shops.find((s) => sameNameDeAT(s.name, cleanShop));
+    if (existingShop) {
+      targetShop = existingShop;
+    } else {
+      targetShop = {
+        id: createId('shop'),
+        name: cleanShop,
+        selectionIds: [],
+      };
+      targetClient.shops.push(targetShop);
+      createdShop = true;
+    }
+    targetClient.activeShopId = targetShop.id;
+  }
+
+  return {
+    client: targetClient,
+    shop: targetShop,
+    createdClient,
+    createdShop,
+    hasExplicitShop: Boolean(cleanShop),
+    snapshot,
+  };
+}
+
+export function ensureAndSelectVoiceTarget(clientName = null, shopName = null) {
+  const res = applyEnsureAndSelectVoiceTarget(state, clientName, shopName);
+  if (res) {
+    commit();
+  }
+  return res;
+}

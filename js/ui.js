@@ -5742,14 +5742,22 @@ export function createUI(actions) {
     );
   }
 
-  // --- Bottom-Sheet: Zettel erfassen (direkte Rückkamera + Galerie, v39) ---
+  // --- Bottom-Sheet: Zettel erfassen (direkte Rückkamera + Galerie, v39/v42) ---
 
-  function openCaptureMenuSheet() {
+  function openCaptureMenuSheet(options = {}) {
     const aiReady = hasGeminiApiKey();
+    const sheetTitle =
+      typeof options.title === 'string' && options.title.trim()
+        ? options.title.trim()
+        : 'Zettel erfassen';
 
-    openSheet('Zettel erfassen', (body, close) => {
+    openSheet(sheetTitle, (body, close) => {
       const list = el('div', 'capture-action-list');
       let keepPhotosCheck = null;
+
+      if (typeof options.subtitle === 'string' && options.subtitle.trim()) {
+        body.appendChild(el('span', 'form-hint', options.subtitle.trim()));
+      }
 
       function addCard({ icon, title, desc, primary = false, onClick }) {
         const card = el(
@@ -5779,9 +5787,11 @@ export function createUI(actions) {
 
       addCard({
         icon: ICONS.camera(),
-        title: 'Zettel fotografieren (KI-Scan)',
+        title: options.voiceTriggered
+          ? 'Kamera jetzt starten (KI-Scan)'
+          : 'Zettel fotografieren (KI-Scan)',
         desc: aiReady
-          ? 'Öffnet direkt die Rückkamera und liest die Artikel per KI ein'
+          ? 'Öffnet direkt die Rückkamera (Seite 1, 2 …) und liest die Artikel ein'
           : 'Gemini API-Key einrichten, um Zettel automatisch auszulesen',
         primary: true,
         onClick: (keep) => {
@@ -5803,7 +5813,7 @@ export function createUI(actions) {
         const keepRow = el('label', 'checkbox-row is-compact capture-keep-row');
         keepPhotosCheck = document.createElement('input');
         keepPhotosCheck.type = 'checkbox';
-        keepPhotosCheck.checked = false;
+        keepPhotosCheck.checked = Boolean(options.defaultKeepPhotos);
         keepRow.append(
           keepPhotosCheck,
           el('span', '', 'Originalfoto zusätzlich als Zettel behalten')
@@ -6442,8 +6452,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v41`
-          : `Speicher: ${persistLabel} · v41`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v42`
+          : `Speicher: ${persistLabel} · v42`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
