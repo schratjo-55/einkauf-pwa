@@ -2009,41 +2009,17 @@ export function createUI(actions) {
     }
 
     if (list.length === 0) {
-      const empty = el('section', 'empty-state');
-      const iconWrap = el('div', 'empty-state-icon');
-      iconWrap.appendChild(ICONS.bag());
-      const emptyTitle =
-        activeShop.id === DEFAULT_SHOP_ID
-          ? `Einkaufsliste für „${activeClient.name}“ ist leer`
-          : `Liste „${activeShop.name}“ (${activeClient.name}) ist leer`;
-      empty.append(
-        iconWrap,
-        el('h2', 'empty-state-title', emptyTitle),
-        el(
-          'p',
-          'empty-state-desc',
-          'Tippe unten einen Artikel ein oder wähle Einträge per 1-Tap aus der Auswahlliste.'
-        )
-      );
-      const actWrap = el('div', 'empty-state-actions');
-      const toCatalogBtn = el('button', 'btn btn-secondary', 'Zur Auswahlliste');
+      const emptyCenter = el('div', 'empty-minimal');
+      emptyCenter.appendChild(el('span', 'empty-minimal-label', 'Liste ist leer'));
+      view.appendChild(emptyCenter);
+
+      const shortcutWrap = el('div', 'empty-catalog-shortcut');
+      const toCatalogBtn = el('button', 'empty-catalog-pill');
       toCatalogBtn.type = 'button';
+      toCatalogBtn.append(ICONS.grid(), el('span', '', 'Auswahlliste öffnen'));
       toCatalogBtn.addEventListener('click', () => actions.onSwitchTab('catalog'));
-
-      actWrap.append(toCatalogBtn);
-      empty.appendChild(actWrap);
-
-      const tip = el('p', 'empty-state-tip');
-      const camIcon = el('span', 'inline-tip-icon');
-      camIcon.setAttribute('aria-hidden', 'true');
-      camIcon.appendChild(ICONS.camera());
-      tip.append(
-        document.createTextNode('Tipp: Über '),
-        camIcon,
-        document.createTextNode(' unten rechts kannst du einen Zettel per KI einlesen, als Foto speichern oder eine Textliste einfügen.')
-      );
-      empty.appendChild(tip);
-      view.appendChild(empty);
+      shortcutWrap.appendChild(toCatalogBtn);
+      view.appendChild(shortcutWrap);
 
       const completeSection = buildBottomActionSection();
       if (completeSection) {
@@ -5905,8 +5881,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v34`
-          : `Speicher: ${persistLabel} · v34`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v35`
+          : `Speicher: ${persistLabel} · v35`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
