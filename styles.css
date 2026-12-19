@@ -5050,6 +5050,91 @@ select:focus-visible {
   color: var(--text-secondary);
 }
 
+/* Mehrseitige Kamera-Vorschau vor dem KI-Scan (v40) */
+
+.scan-staging-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.scan-thumb-card {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-strong);
+}
+
+.scan-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.scan-thumb-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background-color: rgba(17, 19, 21, 0.82);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.scan-thumb-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background-color: rgba(17, 19, 21, 0.84);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.scan-thumb-remove .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.scan-add-tile {
+  aspect-ratio: 3 / 4;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.scan-add-tile:active {
+  background-color: var(--bg-hover);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.scan-staging-add-btn,
+.scan-staging-go-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 /* --- iOS Safari Standalone & Tastatur-Isolation (ohne Einfluss auf Android Chrome) --- */
 @supports (-webkit-touch-callout: none) {
   .app-shell {

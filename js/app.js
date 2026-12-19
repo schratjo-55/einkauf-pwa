@@ -1175,13 +1175,25 @@ const actions = {
     actions.onTriggerAiScanPicker(
       (files) => {
         if (!files || files.length === 0) return;
-        ui.openBulkImportSheet(store.getState(), viewState, {
-          autoScanFiles: files,
-          keepScannedPhotos: keepPhotos,
-        });
+        if (source === 'camera') {
+          ui.openScanStagingSheet({ initialFiles: files, keepPhotos });
+        } else {
+          ui.openBulkImportSheet(store.getState(), viewState, {
+            autoScanFiles: files,
+            keepScannedPhotos: keepPhotos,
+          });
+        }
       },
       { source }
     );
+  },
+
+  onRunStagedAiScan(files, { keepPhotos = false } = {}) {
+    if (!Array.isArray(files) || files.length === 0) return;
+    ui.openBulkImportSheet(store.getState(), viewState, {
+      autoScanFiles: files,
+      keepScannedPhotos: keepPhotos,
+    });
   },
 
   onTriggerOfflinePhotoPicker() {

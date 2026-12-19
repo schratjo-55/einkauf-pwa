@@ -5505,6 +5505,154 @@ export function createUI(actions) {
     });
   }
 
+  // --- Bottom-Sheet: Mehrseitige Kamera-Aufnahme vor dem KI-Scan (v40) ---
+
+  function openScanStagingSheet({ initialFiles = [], keepPhotos = false } = {}) {
+    const entries = Array.from(initialFiles || [])
+      .filter(Boolean)
+      .map((file) => ({
+        file,
+        url: URL.createObjectURL(file),
+      }));
+
+    openSheet(
+      'Zettel-Seiten',
+      (body, close, onClose) => {
+        let keepChecked = Boolean(keepPhotos);
+
+        onClose(() => {
+          for (const e of entries) {
+            try {
+              URL.revokeObjectURL(e.url);
+            } catch {
+              // ignorieren
+            }
+          }
+        });
+
+        const titleEl = dom.sheetRoot.querySelector('.sheet-title');
+        const hintEl = el(
+          'span',
+          'form-hint',
+          'Fotografiere bei Bedarf weitere Seiten (z. B. Rückseite) – alle Seiten werden gemeinsam im Zusammenhang ausgelesen.'
+        );
+        const grid = el('div', 'scan-staging-grid');
+
+        const keepRow = el('label', 'checkbox-row is-compact');
+        const keepCheck = document.createElement('input');
+        keepCheck.type = 'checkbox';
+        keepCheck.checked = keepChecked;
+        keepCheck.addEventListener('change', () => {
+          keepChecked = keepCheck.checked;
+        });
+        const keepLabel = el('span', '', 'Originalfoto zusätzlich als Zettel behalten');
+        keepRow.append(keepCheck, keepLabel);
+
+        const actionsRow = el('div', 'sheet-actions-row');
+        const addPageBtn = el('button', 'btn btn-secondary scan-staging-add-btn');
+        addPageBtn.type = 'button';
+        addPageBtn.append(ICONS.camera(), el('span', '', '+ Weitere Seite'));
+
+        const scanNowBtn = el('button', 'btn btn-primary scan-staging-go-btn');
+        scanNowBtn.type = 'button';
+
+        actionsRow.append(addPageBtn, scanNowBtn);
+
+        function addFiles(newFiles) {
+          for (const file of Array.from(newFiles || []).filter(Boolean)) {
+            entries.push({
+              file,
+              url: URL.createObjectURL(file),
+            });
+          }
+          renderStaging();
+        }
+
+        function triggerMore(source) {
+          actions.onTriggerAiScanPicker(
+            (files) => {
+              if (files && files.length > 0) {
+                addFiles(files);
+              }
+            },
+            { source }
+          );
+        }
+
+        addPageBtn.addEventListener('click', () => triggerMore('camera'));
+
+        scanNowBtn.addEventListener('click', () => {
+          if (entries.length === 0) return;
+          const filesToScan = entries.map((e) => e.file);
+          const keep = Boolean(keepCheck.checked);
+          close();
+          actions.onRunStagedAiScan(filesToScan, { keepPhotos: keep });
+        });
+
+        function renderStaging() {
+          const count = entries.length;
+          if (titleEl) {
+            titleEl.textContent =
+              count === 1 ? 'Zettel-Seiten (1)' : `Zettel-Seiten (${count})`;
+          }
+          keepLabel.textContent =
+            count <= 1
+              ? 'Originalfoto zusätzlich als Zettel behalten'
+              : `Alle ${count} Originalfotos zusätzlich als Zettel behalten`;
+
+          scanNowBtn.disabled = count === 0;
+          scanNowBtn.replaceChildren(
+            ICONS.sparkle(),
+            el(
+              'span',
+              '',
+              count <= 1 ? 'Auslesen (1)' : `Auslesen (${count})`
+            )
+          );
+
+          grid.replaceChildren();
+          entries.forEach((entry, idx) => {
+            const card = el('div', 'scan-thumb-card');
+            const img = document.createElement('img');
+            img.className = 'scan-thumb-img';
+            img.src = entry.url;
+            img.alt = `Seite ${idx + 1}`;
+
+            const badge = el('span', 'scan-thumb-badge', `Seite ${idx + 1}`);
+            const removeBtn = el('button', 'scan-thumb-remove');
+            removeBtn.type = 'button';
+            removeBtn.setAttribute('aria-label', `Seite ${idx + 1} entfernen`);
+            removeBtn.appendChild(ICONS.close());
+            removeBtn.addEventListener('click', () => {
+              const [removed] = entries.splice(idx, 1);
+              if (removed?.url) {
+                try {
+                  URL.revokeObjectURL(removed.url);
+                } catch {
+                  // ignorieren
+                }
+              }
+              renderStaging();
+            });
+
+            card.append(img, badge, removeBtn);
+            grid.appendChild(card);
+          });
+
+          const addTile = el('button', 'scan-add-tile');
+          addTile.type = 'button';
+          addTile.setAttribute('aria-label', 'Weitere Seite fotografieren');
+          addTile.append(ICONS.plus(), el('span', '', 'Seite'));
+          addTile.addEventListener('click', () => triggerMore('camera'));
+          grid.appendChild(addTile);
+        }
+
+        renderStaging();
+        body.append(hintEl, grid, keepRow, actionsRow);
+      }
+    );
+  }
+
   // --- Bottom-Sheet: Zettel erfassen (direkte Rückkamera + Galerie, v39) ---
 
   function openCaptureMenuSheet() {
@@ -6205,8 +6353,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v39`
-          : `Speicher: ${persistLabel} · v39`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v40`
+          : `Speicher: ${persistLabel} · v40`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -6262,6 +6410,7 @@ export function createUI(actions) {
     openCatalogItemSheet,
     openAssignSelectionsSheet,
     openBulkImportSheet,
+    openScanStagingSheet,
     openCaptureMenuSheet,
     openCatalogAddMenuSheet,
     openAiSettingsSheet,
