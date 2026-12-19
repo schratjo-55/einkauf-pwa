@@ -594,3 +594,206 @@ export async function scanReceiptImages({
     }
   }
 }
+
+// --- Sprachbefehl-Aufnahme & Gemini Audio-Transkription (v33) ---
+
+export const VOICE_TIMEOUT_MS = 45000;
+export const VOICE_MAX_RECORDING_SEC = 60;
+
+export const PREFERRED_AUDIO_MIME_TYPES = Object.freeze([
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+]);
+
+/**
+ * Wählt den besten vom Browser unterstützten MediaRecorder-MIME-Typ (Android Chrome & iOS Safari).
+ */
+export function selectAudioMimeType(isTypeSupportedFn) {
+  if (typeof isTypeSupportedFn !== 'function') return '';
+  for (const candidate of PREFERRED_AUDIO_MIME_TYPES) {
+    try {
+      if (isTypeSupportedFn(candidate)) return candidate;
+    } catch {
+      // ignorieren
+    }
+  }
+  return '';
+}
+
+/**
+ * Normalisiert MIME-Typen für Gemini inlineData (entfernt ";codecs=..."-Suffixe).
+ */
+export function normalizeAudioMimeType(rawMime) {
+  const base = String(rawMime ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (!base || !base.startsWith('audio/')) return 'audio/webm';
+  return base;
+}
+
+/**
+ * Wählt für kurze Sprachbefehle eine reaktionsschnelle Denktiefe:
+ * bei Nutzer-Stufe "high" -> "medium", sonst "low" (~1-2 s Antwortzeit).
+ */
+export function resolveVoiceThinkingLevel(userThinkingLevel = DEFAULT_THINKING_LEVEL) {
+  const norm = normalizeThinkingLevel(userThinkingLevel);
+  return norm === 'high' ? 'medium' : 'low';
+}
+
+/**
+ * Erzeugt den österreichischen Sprachbefehl-Prompt für direkt einlesbare Einkaufslisten-Zeilen.
+ */
+export function buildVoiceInputPrompt({
+  existingClients = [],
+  existingShops = [],
+  activeClientName = '',
+  activeShopName = '',
+} = {}) {
+  const clientHint =
+    Array.isArray(existingClients) && existingClients.length > 0
+      ? existingClients.filter(Boolean).slice(0, 20).join(', ')
+      : '';
+  const shopHint =
+    Array.isArray(existingShops) && existingShops.length > 0
+      ? existingShops.filter(Boolean).slice(0, 25).join(', ')
+      : '';
+
+  const lines = [
+    'Höre diese kurze gesprochene Sprachnachricht auf österreichischem Deutsch für eine Einkaufsliste an und wandle die genannten Artikel direkt in eine saubere Artikelliste um.',
+    '',
+    'Gib AUSSCHLIESSLICH die fertige Artikelliste als reinen Text zurück — KEINE Einleitung, KEINE Erklärung, KEINE Markdown-Codeblöcke (```), KEINE Aufzählungszeichen (- oder •).',
+    'Falls keine Einkaufsartikel gesprochen wurden (nur Stille oder Hintergrundgeräusche), gib exakt eine leere Antwort zurück.',
+    '',
+    'FORMATREGELN:',
+    '1. Personen-Überschrift NUR wenn der Sprecher ausdrücklich eine Person nennt (z. B. "für die Oma", "für Frau Huber"):',
+    '   @ Personenname',
+    '   (Wenn keine Person genannt wird, KEINE @-Zeile ausgeben.)',
+    '2. Geschäfts-Überschrift NUR wenn der Sprecher ausdrücklich ein Geschäft oder eine Apotheke nennt (z. B. "bei Billa Plus", "vom Spar", "Apotheke"):',
+    '   # Geschäftsname',
+    '   (Wenn kein Geschäft genannt wird, KEINE #-Zeile ausgeben.)',
+    '3. Pro Artikel GENAU EINE Zeile im Format:',
+    '   Menge Einheit Artikelname (Notiz)',
+    '   - Erlaubte Einheiten: Stk. (oder mit 2x / weglassen bei 1), dag, g, kg, Pkg., l',
+    '   - Gesprochene Zahlen & Einheiten sauber umwandeln: "zwei Liter Milch" -> "2 l Milch", "dreihundert Gramm Beinschinken in Bedienung" -> "300 g Beinschinken (In Bedienung)", "ein halbes Kilo Topfen" -> "0,5 kg Topfen", "fünfzehn Deka Extrawurst" -> "15 dag Extrawurst", "zwei Packungen Salami" -> "2 Pkg. Salami", "sechs Semmeln" -> "6x Semmeln".',
+    '   - Österreichische Begriffe exakt beibehalten (Paradeiser, Erdäpfel, Topfen, Schlagobers, Beinschinken, Kornspitz, Krapfen, Semmeln, dag).',
+    '   - WICHTIG: Wenn "in Bedienung", "Bedienung", "Feinkost" oder "Theke" gesagt wird, unbedingt "(In Bedienung)" bzw. "In Bedienung" in die Klammer-Notiz schreiben.',
+    '   - Füllwörter und Höflichkeitsfloskeln ("bitte", "ich brauche noch", "schreib auf", "ähm", "und dann noch") weglassen.',
+  ];
+
+  if (clientHint || shopHint || activeClientName || activeShopName) {
+    lines.push('', 'KONTEXT AUS DER APP (bevorzuge exakt diese Schreibweise, falls genannt):');
+    if (clientHint) lines.push(`- Bekannte Personen: ${clientHint}`);
+    if (shopHint) lines.push(`- Bekannte Geschäfte: ${shopHint}`);
+    if (activeClientName) lines.push(`- Aktuelle Person: ${activeClientName}`);
+    if (activeShopName && activeShopName !== 'Allgemein') {
+      lines.push(`- Aktuelles Geschäft: ${activeShopName}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Sendet eine kurze Sprachaufnahme direkt an die Gemini API und liefert bereinigten Bulk-Text.
+ */
+export async function transcribeVoiceShoppingAudio({
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+  thinkingLevel = DEFAULT_THINKING_LEVEL,
+  audioBlob,
+  mimeType = '',
+  context = {},
+  signal,
+  timeoutMs = VOICE_TIMEOUT_MS,
+} = {}) {
+  ensureOnline();
+  const cleanKey = String(apiKey ?? '').trim();
+  if (!cleanKey) {
+    throw new Error('Kein Gemini API-Key hinterlegt.');
+  }
+  if (!(audioBlob instanceof Blob) || audioBlob.size === 0) {
+    throw new Error('Keine Sprachaufnahme vorhanden.');
+  }
+
+  const normModel = normalizeModelId(model);
+  const voiceThinking = resolveVoiceThinkingLevel(thinkingLevel);
+  const base64 = await blobToBase64(audioBlob);
+  const cleanMime = normalizeAudioMimeType(mimeType || audioBlob.type);
+  const prompt = buildVoiceInputPrompt(context);
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      throw new DOMException('Abgebrochen', 'AbortError');
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(normModel)}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: cleanMime,
+                  data: base64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: buildGenerationConfig(normModel, voiceThinking),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errJson = await parseErrorJsonSafe(res);
+      throw new Error(formatGeminiApiError(res.status, errJson));
+    }
+
+    const json = await res.json();
+    const rawText = extractTextFromGeminiResponse(json);
+    const text = cleanScannedBulkText(rawText);
+    return {
+      text,
+      model: normModel,
+      usageMetadata: json?.usageMetadata || null,
+    };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      if (timedOut) {
+        throw new Error('Zeitüberschreitung bei der Sprachauswertung. Bitte erneut versuchen.');
+      }
+      const abortErr = new Error('Sprachaufnahme abgebrochen.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}

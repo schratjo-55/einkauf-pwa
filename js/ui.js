@@ -695,9 +695,13 @@ export function createUI(actions) {
     snackbar: document.getElementById('snackbar'),
     suggestionsPopover: document.getElementById('suggestions-popover'),
     quickInputForm: document.getElementById('quick-input-form'),
+    inputFieldWrap: document.querySelector('#quick-input-form .input-field-wrap'),
     inputIconAdd: document.getElementById('input-icon-add'),
     inputIconSearch: document.getElementById('input-icon-search'),
     searchInput: document.getElementById('search-input'),
+    voiceInputBtn: document.getElementById('voice-input-btn'),
+    voiceIconMic: document.getElementById('voice-icon-mic'),
+    voiceIconStop: document.getElementById('voice-icon-stop'),
     searchClearBtn: document.getElementById('search-clear-btn'),
     quickAddBtn: document.getElementById('quick-add-btn'),
     bulkImportBtn: document.getElementById('bulk-import-btn'),
@@ -729,6 +733,7 @@ export function createUI(actions) {
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
+  dom.voiceInputBtn?.addEventListener('click', () => actions.onVoiceInputClick?.());
 
   dom.searchInput.addEventListener('input', (e) => {
     actions.onSearchInput(e.target.value);
@@ -1337,14 +1342,70 @@ export function createUI(actions) {
 
   // --- Rendering: Header & Chrome (kompakte 1-Zeilen-Kopfzeile, v30) ---
 
+  function formatVoiceClock(totalSec) {
+    const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
   function syncSearchControls(viewState) {
     const isList = viewState.activeTab !== 'catalog';
+    const voiceState = viewState.voiceState || 'idle';
+    const isRecording = voiceState === 'recording';
+    const isProcessing = voiceState === 'processing';
+    const isVoiceBusy = isRecording || isProcessing;
+
     if (dom.searchInput.value !== viewState.searchQuery) {
       dom.searchInput.value = viewState.searchQuery;
     }
+
     const hasQuery = viewState.searchQuery.trim().length > 0;
-    dom.searchClearBtn.hidden = !hasQuery;
-    dom.quickAddBtn.hidden = !(hasQuery && isList);
+    dom.searchInput.readOnly = isVoiceBusy;
+    dom.searchClearBtn.hidden = isVoiceBusy || !hasQuery;
+    dom.quickAddBtn.hidden = isVoiceBusy || !(hasQuery && isList);
+
+    if (dom.inputFieldWrap) {
+      dom.inputFieldWrap.classList.toggle('is-voice-recording', isRecording);
+      dom.inputFieldWrap.classList.toggle('is-voice-processing', isProcessing);
+    }
+
+    if (dom.voiceInputBtn) {
+      const showMic = isVoiceBusy || (isList && !hasQuery);
+      dom.voiceInputBtn.hidden = !showMic;
+      dom.voiceInputBtn.classList.toggle('is-recording', isRecording);
+      dom.voiceInputBtn.classList.toggle('is-processing', isProcessing);
+      dom.voiceInputBtn.setAttribute(
+        'aria-label',
+        isRecording
+          ? 'Aufnahme stoppen und Artikel hinzufügen'
+          : isProcessing
+            ? 'Sprachauswertung abbrechen'
+            : 'Artikel per Sprache hinzufügen'
+      );
+      dom.voiceInputBtn.setAttribute(
+        'title',
+        isRecording
+          ? 'Aufnahme stoppen'
+          : isProcessing
+            ? 'Abbrechen'
+            : 'Per Sprache hinzufügen'
+      );
+      if (dom.voiceIconMic) dom.voiceIconMic.hidden = isVoiceBusy;
+      if (dom.voiceIconStop) dom.voiceIconStop.hidden = !isVoiceBusy;
+    }
+
+    if (isRecording) {
+      dom.searchInput.placeholder = `Aufnahme ${formatVoiceClock(viewState.voiceElapsedSec)} · Stopp tippen`;
+    } else if (isProcessing) {
+      dom.searchInput.placeholder = 'Sprache wird ausgewertet…';
+    } else {
+      dom.searchInput.placeholder = isList
+        ? 'Artikel hinzufügen…'
+        : viewState.selectionPickMode
+          ? 'Gesamtkatalog durchsuchen…'
+          : 'Katalog durchsuchen…';
+    }
   }
 
   function renderChrome(state, viewState) {
@@ -5730,8 +5791,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v32`
-          : `Speicher: ${persistLabel} · v32`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v33`
+          : `Speicher: ${persistLabel} · v33`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

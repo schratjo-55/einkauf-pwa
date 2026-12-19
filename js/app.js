@@ -11,10 +11,13 @@ import {
 } from './ui.js';
 import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
 import {
+  VOICE_MAX_RECORDING_SEC,
   fetchAvailableGeminiModels,
   prepareImagesForGemini,
   scanReceiptImages,
+  selectAudioMimeType,
   testGeminiConnection,
+  transcribeVoiceShoppingAudio,
 } from './scanner.js';
 import { normalizeItemName } from './categories.js';
 
@@ -29,6 +32,8 @@ const viewState = {
   photoCountsByKey: {},
   frozenShopOrder: null, // Eingefrorene Geschäfts-Chip-Reihenfolge im Tab list (v23)
   wakeLockSupported: false,
+  voiceState: 'idle', // 'idle' | 'recording' | 'processing'
+  voiceElapsedSec: 0,
 };
 
 async function syncPhotoCounts() {
@@ -50,6 +55,175 @@ let catalogSearchTimer = null;
 let lastPersistErrorToastAt = 0;
 let wakeLockController = null;
 let overlayHistory = null;
+
+// Sprachbefehl-Recorder-Zustand (v33)
+let voiceRecorder = null;
+let voiceStream = null;
+let voiceChunks = [];
+let voiceMimeType = '';
+let voiceTimer = null;
+let voiceStartedAt = 0;
+let voiceAbortController = null;
+let voiceCancelRequested = false;
+
+function cleanupVoiceHardware() {
+  if (voiceTimer) {
+    clearInterval(voiceTimer);
+    voiceTimer = null;
+  }
+  if (voiceStream) {
+    for (const track of voiceStream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // ignorieren
+      }
+    }
+    voiceStream = null;
+  }
+  voiceRecorder = null;
+}
+
+function resetVoiceUiState() {
+  viewState.voiceState = 'idle';
+  viewState.voiceElapsedSec = 0;
+  ui?.syncSearchControls(viewState);
+}
+
+function buildVoiceContext() {
+  const state = store.getState();
+  const activeClient = store.getActiveClient();
+  const activeShop = store.getActiveShop();
+  const existingClients = (state?.clients || []).map((c) => c.name);
+  const shopNamesSet = new Set();
+  for (const c of state?.clients || []) {
+    for (const s of c.shops || []) {
+      if (s.id !== store.DEFAULT_SHOP_ID && s.name) {
+        shopNamesSet.add(s.name);
+      }
+    }
+  }
+  return {
+    existingClients,
+    existingShops: Array.from(shopNamesSet),
+    activeClientName: activeClient?.name || '',
+    activeShopName: activeShop?.name || '',
+  };
+}
+
+function formatVoiceImportMessage(res) {
+  const createdClientCount = Array.isArray(res?.createdClients)
+    ? res.createdClients.length
+    : 0;
+  if (res.importedCount === 0 && createdClientCount > 0) {
+    return createdClientCount === 1
+      ? `Person „${res.createdClients[0]}“ per Sprache angelegt`
+      : `${createdClientCount} Personen per Sprache angelegt`;
+  }
+  const baseLabel =
+    res.importedCount === 1 ? '1 Artikel' : `${res.importedCount} Artikel`;
+  const clientSuffix =
+    res.hasClientSections && res.affectedClientCount > 1
+      ? ` für ${res.affectedClientCount} Personen`
+      : '';
+  const shopSuffix =
+    res.hasShopSections && res.affectedShopCount > 1
+      ? ` in ${res.affectedShopCount} Geschäfte`
+      : '';
+  const extraParts = [];
+  if (createdClientCount > 0) {
+    extraParts.push(
+      createdClientCount === 1
+        ? `neue Person: ${res.createdClients[0]}`
+        : `${createdClientCount} neue Personen`
+    );
+  }
+  if (Array.isArray(res.createdShops) && res.createdShops.length > 0) {
+    extraParts.push(
+      res.createdShops.length === 1
+        ? `neues Geschäft: ${res.createdShops[0]}`
+        : `${res.createdShops.length} neue Geschäfte`
+    );
+  }
+  const extraSuffix = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
+  return `${baseLabel}${clientSuffix}${shopSuffix} per Sprache hinzugefügt${extraSuffix}`;
+}
+
+async function processRecordedVoiceBlob(audioBlob, mimeType, durationMs) {
+  if (!audioBlob || audioBlob.size < 400 || durationMs < 350) {
+    resetVoiceUiState();
+    ui?.showSnackbar('Aufnahme zu kurz – bitte kurz sprechen.', { durationMs: 2400 });
+    return;
+  }
+
+  viewState.voiceState = 'processing';
+  ui?.syncSearchControls(viewState);
+
+  const aiCfg = store.getAiSecrets();
+  voiceAbortController = new AbortController();
+
+  try {
+    const result = await transcribeVoiceShoppingAudio({
+      apiKey: aiCfg.geminiApiKey,
+      model: aiCfg.geminiModel,
+      thinkingLevel: aiCfg.geminiThinkingLevel,
+      audioBlob,
+      mimeType,
+      context: buildVoiceContext(),
+      signal: voiceAbortController.signal,
+    });
+
+    const scannedText = String(result?.text || '').trim();
+    if (!scannedText) {
+      ui?.showSnackbar('Keine Einkaufsartikel erkannt – bitte deutlich sprechen.', {
+        durationMs: 3000,
+      });
+      return;
+    }
+
+    const res = store.importBulkEntries(scannedText, 'shopping_list');
+    const createdClientCount = Array.isArray(res?.createdClients)
+      ? res.createdClients.length
+      : 0;
+    if (!res || (res.importedCount === 0 && createdClientCount === 0)) {
+      ui?.showSnackbar('Alle gesprochenen Artikel stehen bereits auf der Liste.', {
+        durationMs: 2800,
+      });
+      return;
+    }
+
+    syncCatalogScopeFallback();
+    refreshFrozenShopOrder();
+    renderApp();
+    navigator.vibrate?.(18);
+
+    ui?.showSnackbar(formatVoiceImportMessage(res), {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => {
+        if (res.snapshot) {
+          store.restoreCatalogSnapshot(res.snapshot);
+          syncCatalogScopeFallback();
+          refreshFrozenShopOrder();
+          renderApp();
+        }
+      },
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      ui?.showSnackbar('Spracheingabe abgebrochen', { durationMs: 2000 });
+    } else {
+      console.warn('Sprachauswertung fehlgeschlagen:', err);
+      ui?.showSnackbar(
+        err?.message || 'Spracheingabe konnte nicht ausgewertet werden.',
+        { durationMs: 4200 }
+      );
+    }
+  } finally {
+    voiceAbortController = null;
+    resetVoiceUiState();
+  }
+}
 
 function cancelCatalogSearchDebounce() {
   if (catalogSearchTimer) {
@@ -1091,6 +1265,141 @@ const actions = {
     });
   },
 
+  async onVoiceInputClick() {
+    // 1. Laufende Aufnahme stoppen & auswerten
+    if (viewState.voiceState === 'recording') {
+      if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+        try {
+          voiceRecorder.stop();
+        } catch {
+          cleanupVoiceHardware();
+          resetVoiceUiState();
+        }
+      } else {
+        cleanupVoiceHardware();
+        resetVoiceUiState();
+      }
+      return;
+    }
+
+    // 2. Laufende API-Auswertung abbrechen
+    if (viewState.voiceState === 'processing') {
+      if (voiceAbortController) {
+        voiceAbortController.abort();
+      }
+      return;
+    }
+
+    // 3. Neue Aufnahme starten
+    if (!store.hasGeminiApiKey()) {
+      ui.showSnackbar('Bitte zuerst deinen Gemini API-Key hinterlegen.', {
+        durationMs: 3200,
+      });
+      ui.openAiSettingsSheet();
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      ui.showSnackbar('Keine Internetverbindung – für Spracheingabe bitte kurz online gehen.', {
+        durationMs: 3200,
+      });
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      ui.showSnackbar('Mikrofon-Aufnahme wird in diesem Browser nicht unterstützt.', {
+        durationMs: 3400,
+      });
+      return;
+    }
+
+    try {
+      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      ui.showSnackbar(
+        denied
+          ? 'Mikrofon-Zugriff wurde verweigert – bitte im Browser freigeben.'
+          : 'Mikrofon konnte nicht gestartet werden.',
+        { durationMs: 3800 }
+      );
+      cleanupVoiceHardware();
+      resetVoiceUiState();
+      return;
+    }
+
+    try {
+      voiceChunks = [];
+      voiceCancelRequested = false;
+      const preferredMime = selectAudioMimeType(
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? (t) => MediaRecorder.isTypeSupported(t)
+          : null
+      );
+      voiceRecorder = preferredMime
+        ? new MediaRecorder(voiceStream, { mimeType: preferredMime })
+        : new MediaRecorder(voiceStream);
+      voiceMimeType = voiceRecorder.mimeType || preferredMime || 'audio/webm';
+
+      voiceRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceChunks.push(ev.data);
+        }
+      };
+
+      voiceRecorder.onerror = () => {
+        cleanupVoiceHardware();
+        resetVoiceUiState();
+        ui.showSnackbar('Fehler bei der Mikrofon-Aufnahme.', { durationMs: 3200 });
+      };
+
+      voiceRecorder.onstop = () => {
+        const durationMs = Date.now() - voiceStartedAt;
+        const chunks = voiceChunks.slice();
+        const mime = voiceMimeType;
+        const cancelled = voiceCancelRequested;
+        voiceChunks = [];
+        cleanupVoiceHardware();
+        if (cancelled) {
+          resetVoiceUiState();
+          return;
+        }
+        const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+        processRecordedVoiceBlob(blob, mime, durationMs);
+      };
+
+      voiceStartedAt = Date.now();
+      viewState.voiceState = 'recording';
+      viewState.voiceElapsedSec = 0;
+      viewState.suggestionsOpen = false;
+      ui.syncSearchControls(viewState);
+      navigator.vibrate?.(15);
+
+      voiceRecorder.start();
+      voiceTimer = setInterval(() => {
+        viewState.voiceElapsedSec = Math.floor((Date.now() - voiceStartedAt) / 1000);
+        ui.syncSearchControls(viewState);
+        if (viewState.voiceElapsedSec >= VOICE_MAX_RECORDING_SEC) {
+          if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+            voiceRecorder.stop();
+          }
+        }
+      }, 500);
+    } catch (err) {
+      console.warn('MediaRecorder Start fehlgeschlagen:', err);
+      cleanupVoiceHardware();
+      resetVoiceUiState();
+      ui.showSnackbar('Sprachaufnahme konnte nicht gestartet werden.', {
+        durationMs: 3400,
+      });
+    }
+  },
+
   // Erweiterbarer Kamera-/Foto-Einstieg (M4 dockt hier optional „Mit KI auslesen“ an)
   onCameraClick() {
     const count = store.getPhotoCountForShop();
@@ -1389,6 +1698,20 @@ async function bootstrap() {
   }
 
   registerServiceWorker();
+  window.addEventListener('pagehide', () => {
+    voiceCancelRequested = true;
+    if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+      try {
+        voiceRecorder.stop();
+      } catch {
+        // ignorieren
+      }
+    }
+    if (voiceAbortController) {
+      voiceAbortController.abort();
+    }
+    cleanupVoiceHardware();
+  });
 }
 
 bootstrap();
