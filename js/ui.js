@@ -49,6 +49,7 @@ import {
   isItemInClientSelection,
   isItemInShopSelection,
   mergeCatalogForClient,
+  normalizePaperStyle,
   normalizeUnit,
   parseDecimalQty,
   resolveBulkImportContext,
@@ -1802,7 +1803,7 @@ export function createUI(actions) {
 
     rowEl.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.target.closest('.qty-stepper')) return;
+      if (e.target.closest('.qty-stepper, .qty-compact-btn')) return;
       // Bewusst KEIN setPointerCapture und KEIN preventDefault bei pointerdown,
       // damit vertikales Touch-Scrollen sofort und nativ anläuft.
       pointerId = e.pointerId;
@@ -1992,28 +1993,22 @@ export function createUI(actions) {
         rowEl.appendChild(el('span', 'done-qty-pill', `×${formatNumberDeAT(item.qty)}`));
       }
     } else {
-      const stepper = el('div', 'qty-stepper');
-      const decBtn = el('button', 'qty-btn', '–');
-      decBtn.type = 'button';
-      decBtn.disabled = !canDecreaseQty(item.qty, item.unit);
-      decBtn.setAttribute('aria-label', `Menge für ${item.name} verringern`);
-      decBtn.addEventListener('click', () => actions.onStepQty(item.id, -1));
-
-      const qtyBtn = el('button', 'qty-value-btn', formatQty(item.qty, item.unit));
+      const qtyLabel = item.unit
+        ? formatQty(item.qty, item.unit)
+        : `${formatNumberDeAT(item.qty)}×`;
+      const isEmphasized = Boolean(item.unit) || item.qty !== 1;
+      const qtyBtn = el(
+        'button',
+        isEmphasized ? 'qty-compact-btn is-emphasized' : 'qty-compact-btn',
+        qtyLabel
+      );
       qtyBtn.type = 'button';
       qtyBtn.setAttribute(
         'aria-label',
         `Menge und Einheit für ${item.name} ändern (${formatQty(item.qty, item.unit)})`
       );
       qtyBtn.addEventListener('click', () => actions.onOpenQtyUnitSheet(item));
-
-      const incBtn = el('button', 'qty-btn', '+');
-      incBtn.type = 'button';
-      incBtn.setAttribute('aria-label', `Menge für ${item.name} erhöhen`);
-      incBtn.addEventListener('click', () => actions.onStepQty(item.id, 1));
-
-      stepper.append(decBtn, qtyBtn, incBtn);
-      rowEl.appendChild(stepper);
+      rowEl.appendChild(qtyBtn);
     }
 
     li.append(bgRight, bgLeft, rowEl);
@@ -2034,6 +2029,15 @@ export function createUI(actions) {
     const view = el('div', 'shopping-view');
     view.id = 'view-shopping';
 
+    const paperStyle = normalizePaperStyle(state.settings?.paperStyle);
+    const notepad = el(
+      'div',
+      paperStyle === 'paper' ? 'notepad-sheet is-paper' : 'notepad-sheet'
+    );
+    if (activeClient?.color) {
+      notepad.style.setProperty('--note-margin-color', activeClient.color);
+    }
+
     if (photoCount > 0) {
       const chip = el('button', 'photo-banner-chip');
       chip.type = 'button';
@@ -2044,7 +2048,7 @@ export function createUI(actions) {
       );
       chip.append(left, el('span', 'photo-banner-action', 'Öffnen ›'));
       chip.addEventListener('click', () => actions.onOpenPhotoViewer());
-      view.appendChild(chip);
+      notepad.appendChild(chip);
     }
 
     function buildBottomActionSection() {
@@ -2107,7 +2111,8 @@ export function createUI(actions) {
     if (list.length === 0) {
       const emptyCenter = el('div', 'empty-minimal');
       emptyCenter.appendChild(el('span', 'empty-minimal-label', 'Liste ist leer'));
-      view.appendChild(emptyCenter);
+      notepad.appendChild(emptyCenter);
+      view.appendChild(notepad);
 
       const completeSection = buildBottomActionSection();
       if (completeSection) {
@@ -2177,7 +2182,7 @@ export function createUI(actions) {
           },
         });
       }
-      view.appendChild(categoriesWrap);
+      notepad.appendChild(categoriesWrap);
     }
 
     if (outOfStockItems.length > 0) {
@@ -2195,7 +2200,7 @@ export function createUI(actions) {
         ul.appendChild(buildListRow(item));
       }
       oosSection.append(header, ul);
-      view.appendChild(oosSection);
+      notepad.appendChild(oosSection);
     }
 
     if (doneItems.length > 0) {
@@ -2227,8 +2232,10 @@ export function createUI(actions) {
         doneSection.appendChild(ul);
       }
 
-      view.appendChild(doneSection);
+      notepad.appendChild(doneSection);
     }
+
+    view.appendChild(notepad);
 
     const completeSection = buildBottomActionSection();
     if (completeSection) {
@@ -6003,6 +6010,37 @@ export function createUI(actions) {
       );
       body.appendChild(dataField);
 
+      // Zettel-Stil (Dunkles Notizbuch | Warmes Papier, v37)
+      let currentPaperStyle = normalizePaperStyle(state.settings?.paperStyle);
+      const styleRow = el('div', 'menu-style-row');
+      styleRow.appendChild(el('span', 'menu-toggle-label', 'Zettel-Stil'));
+      const styleSeg = el('div', 'menu-style-seg');
+      const styleOpts = [
+        { id: 'dark', label: 'Dunkel' },
+        { id: 'paper', label: 'Papier' },
+      ];
+      const styleBtns = [];
+      function syncStyleBtns() {
+        for (const entry of styleBtns) {
+          entry.btn.classList.toggle('is-active', entry.id === currentPaperStyle);
+          entry.btn.setAttribute('aria-pressed', String(entry.id === currentPaperStyle));
+        }
+      }
+      for (const opt of styleOpts) {
+        const b = el('button', 'menu-style-btn', opt.label);
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          currentPaperStyle = opt.id;
+          syncStyleBtns();
+          actions.onSetPaperStyle?.(opt.id);
+        });
+        styleBtns.push({ id: opt.id, btn: b });
+        styleSeg.appendChild(b);
+      }
+      syncStyleBtns();
+      styleRow.appendChild(styleSeg);
+      body.appendChild(styleRow);
+
       if (viewState.wakeLockSupported) {
         let wakeEnabled = state.settings?.wakeLockEnabled !== false;
         const wakeRow = el('button', 'menu-toggle-row');
@@ -6053,8 +6091,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v36`
-          : `Speicher: ${persistLabel} · v36`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v37`
+          : `Speicher: ${persistLabel} · v37`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

@@ -569,6 +569,11 @@ const actions = {
     });
   },
 
+  onSetPaperStyle(style) {
+    const next = store.normalizePaperStyle(style);
+    store.updateSettings({ paperStyle: next });
+  },
+
   onOverlayStateChange() {
     overlayHistory?.sync();
   },

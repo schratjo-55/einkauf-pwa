@@ -4667,6 +4667,321 @@ select:focus-visible {
   height: 13px;
 }
 
+/* --- Echtes Notizblatt-Design: Dunkles Notizbuch & Warmes Papier (v37) --- */
+
+.notepad-sheet {
+  --note-bg: #171a1f;
+  --note-border: #262b33;
+  --note-rule: rgba(255, 255, 255, 0.068);
+  --note-text: #f3f4f6;
+  --note-text-secondary: #9ca3af;
+  --note-text-muted: #6b7280;
+  --note-check-border: #4b5563;
+  --note-check-fill: #34d399;
+  --note-check-ink: #0b1410;
+  --note-qty-bg: rgba(255, 255, 255, 0.05);
+  --note-qty-color: #8b95a5;
+  --note-qty-strong-bg: rgba(52, 211, 153, 0.14);
+  --note-qty-strong-color: #34d399;
+  --note-cat-color: #8b95a5;
+  --note-cat-rule: rgba(255, 255, 255, 0.08);
+  --note-oos-bg: rgba(245, 158, 11, 0.09);
+  --note-oos-color: #f59e0b;
+  --note-margin-opacity: 0.34;
+
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  margin-top: 2px;
+  padding: 6px 10px 10px 18px;
+  background-color: var(--note-bg);
+  border: 1px solid var(--note-border);
+  border-radius: 12px;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.notepad-sheet::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background-color: var(--note-margin-color, var(--accent-primary));
+  opacity: var(--note-margin-opacity);
+  pointer-events: none;
+}
+
+.notepad-sheet.is-paper {
+  --note-bg: #f5efe2;
+  --note-border: #dfd6c3;
+  --note-rule: rgba(96, 118, 148, 0.2);
+  --note-text: #1f2429;
+  --note-text-secondary: #5a626c;
+  --note-text-muted: #7c848e;
+  --note-check-border: #9ca3af;
+  --note-check-fill: #108a5e;
+  --note-check-ink: #ffffff;
+  --note-qty-bg: rgba(31, 36, 41, 0.065);
+  --note-qty-color: #6b7280;
+  --note-qty-strong-bg: rgba(16, 138, 94, 0.14);
+  --note-qty-strong-color: #0d754f;
+  --note-cat-color: #6b7280;
+  --note-cat-rule: rgba(96, 118, 148, 0.24);
+  --note-oos-bg: rgba(217, 119, 6, 0.1);
+  --note-oos-color: #b45309;
+  --note-margin-opacity: 0.52;
+
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.32);
+}
+
+.notepad-sheet .category-section {
+  margin-bottom: 8px;
+}
+
+.notepad-sheet .section-header {
+  top: -4px;
+  padding: 4px 2px 3px;
+  background-color: var(--note-bg);
+}
+
+.notepad-sheet .section-title {
+  color: var(--note-cat-color);
+}
+
+.notepad-sheet .section-divider {
+  background-color: var(--note-cat-rule);
+  opacity: 1;
+}
+
+.notepad-sheet .section-count {
+  color: var(--note-text-muted);
+}
+
+.notepad-sheet .drag-handle.is-compact {
+  color: var(--note-text-muted);
+}
+
+.notepad-sheet .item-list {
+  gap: 0;
+}
+
+.notepad-sheet .swipe-item {
+  border-radius: 6px;
+}
+
+.notepad-sheet .list-row {
+  min-height: 46px;
+  padding: 6px 2px 6px 2px;
+  gap: 8px;
+  background-color: var(--note-bg);
+  border: none;
+  border-bottom: 1px solid var(--note-rule);
+  border-radius: 0;
+}
+
+.notepad-sheet .item-list .swipe-item:last-child .list-row {
+  border-bottom-color: transparent;
+}
+
+.notepad-sheet .list-row.is-out-of-stock {
+  background-color: var(--note-oos-bg);
+  border-radius: 6px;
+  border-bottom-color: transparent;
+  margin: 2px 0;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.notepad-sheet .list-row.is-done {
+  opacity: 0.68;
+}
+
+.notepad-sheet .row-check-btn {
+  width: 36px;
+  height: 36px;
+}
+
+.notepad-sheet .check-circle {
+  width: 21px;
+  height: 21px;
+  border-color: var(--note-check-border);
+}
+
+.notepad-sheet .list-row.is-done .check-circle {
+  background-color: var(--note-check-fill);
+  border-color: var(--note-check-fill);
+  color: var(--note-check-ink);
+}
+
+.notepad-sheet .list-row.is-out-of-stock .check-circle {
+  border-color: var(--note-oos-color);
+  color: var(--note-oos-color);
+}
+
+.notepad-sheet .row-name {
+  font-size: 15.5px;
+  font-weight: 500;
+  color: var(--note-text);
+  line-height: 1.3;
+}
+
+.notepad-sheet .list-row.is-done .row-name {
+  color: var(--note-text-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.notepad-sheet .row-note {
+  color: var(--note-text-secondary);
+}
+
+.notepad-sheet .tag-warn {
+  background-color: var(--note-oos-bg);
+  color: var(--note-oos-color);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.qty-compact-btn {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 34px;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background-color: var(--note-qty-bg, var(--bg-elevated));
+  color: var(--note-qty-color, var(--text-secondary));
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.qty-compact-btn::after {
+  content: "";
+  position: absolute;
+  inset: -7px -6px;
+}
+
+.qty-compact-btn:active {
+  transform: scale(0.95);
+}
+
+.qty-compact-btn.is-emphasized {
+  background-color: var(--note-qty-strong-bg, var(--accent-primary-tint));
+  color: var(--note-qty-strong-color, var(--accent-primary));
+  font-weight: 700;
+}
+
+.notepad-sheet .done-qty-pill {
+  background-color: var(--note-qty-bg);
+  color: var(--note-text-muted);
+  border: none;
+}
+
+.notepad-sheet .section-out-of-stock {
+  margin-top: 10px;
+  margin-bottom: 6px;
+}
+
+.notepad-sheet .section-out-of-stock .section-title,
+.notepad-sheet .section-out-of-stock .section-count {
+  color: var(--note-oos-color);
+}
+
+.notepad-sheet .section-out-of-stock .section-divider {
+  background-color: rgba(217, 119, 6, 0.3);
+}
+
+.notepad-sheet .section-done {
+  margin-top: 12px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--note-cat-rule);
+}
+
+.notepad-sheet .section-toggle-btn {
+  min-height: 38px;
+  color: var(--note-text-secondary);
+}
+
+.notepad-sheet .text-action-btn {
+  color: var(--note-text-muted);
+}
+
+.notepad-sheet .empty-minimal-label {
+  color: var(--note-text-muted);
+}
+
+.notepad-sheet.is-paper .photo-banner-chip {
+  background-color: rgba(31, 36, 41, 0.06);
+  border-color: rgba(96, 118, 148, 0.28);
+  color: var(--note-text);
+}
+
+.notepad-sheet.is-paper .photo-banner-action {
+  color: var(--note-qty-strong-color);
+}
+
+.notepad-sheet.is-paper .shopping-categories-wrap.is-reordering-categories .section-header {
+  background-color: #ece4d2;
+  border-color: #cfc4ac;
+}
+
+.notepad-sheet.is-paper .shopping-categories-wrap.is-reordering-categories .category-section.is-dragging .section-header {
+  background-color: #f9f5eb;
+  border-color: #108a5e;
+}
+
+/* Zettel-Stil-Umschalter im ⋮-Menü (Dunkel | Papier) */
+
+.menu-style-row {
+  width: 100%;
+  min-height: 44px;
+  padding: 5px 8px 5px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.menu-style-seg {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+}
+
+.menu-style-btn {
+  min-width: 62px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.menu-style-btn.is-active {
+  background-color: var(--accent-primary-tint);
+  color: var(--accent-primary);
+}
+
 /* --- iOS Safari Standalone & Tastatur-Isolation (ohne Einfluss auf Android Chrome) --- */
 @supports (-webkit-touch-callout: none) {
   .app-shell {

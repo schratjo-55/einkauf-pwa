@@ -323,6 +323,7 @@ export function createDefaultState({ seedBaseCatalog = false } = {}) {
     settings: {
       wakeLockEnabled: true,
       doneSectionOpen: true,
+      paperStyle: 'dark', // 'dark' | 'paper' (v37)
       categoryOrder: [...DEFAULT_CATEGORY_ORDER],
       selectionBackfillV10Done: true,
       homeHiddenClientIds: [],
@@ -338,6 +339,11 @@ export function createDefaultState({ seedBaseCatalog = false } = {}) {
  * - Ergänzt shopId auf jedem ShoppingListItem (Standard: erstes Geschäft / 'shop_default')
  */
 const VALID_ITEM_STATUSES = new Set(['open', 'done', 'out_of_stock']);
+export const VALID_PAPER_STYLES = Object.freeze(['dark', 'paper']);
+
+export function normalizePaperStyle(raw) {
+  return raw === 'paper' ? 'paper' : 'dark';
+}
 
 export function migrateState(loaded) {
   if (
@@ -614,6 +620,10 @@ export function migrateState(loaded) {
   }
   if (hiddenClientsChanged) migrated = true;
 
+  const rawPaperStyle = loaded.settings?.paperStyle;
+  const paperStyle = normalizePaperStyle(rawPaperStyle);
+  if (rawPaperStyle !== paperStyle) migrated = true;
+
   const normalized = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     activeClientId,
@@ -625,6 +635,7 @@ export function migrateState(loaded) {
     settings: {
       wakeLockEnabled: loaded.settings?.wakeLockEnabled ?? true,
       doneSectionOpen: loaded.settings?.doneSectionOpen ?? true,
+      paperStyle,
       categoryOrder,
       selectionBackfillV10Done: true,
       homeHiddenClientIds,
