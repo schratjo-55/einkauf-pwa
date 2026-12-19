@@ -167,7 +167,7 @@ export function buildReceiptScanPrompt({
     '   - Erlaubte Einheiten: Stk. (oder weglassen mit 2x), dag, g, kg, Pkg., l',
     '   - Österreichische Begriffe exakt beibehalten (z. B. Paradeiser, Erdäpfel, Topfen, Schlagobers, Beinschinken, Kornspitz, Krapfen, Semmeln).',
     '   - Mengen und Gebinde sauber trennen: z. B. "2x 500 g Tasse Runde Resi Tomaten (Aktion 2,99 €)", "300 g Radatz Beinschinken (In Bedienung, Aktion 1,79 €)", "2 Pkg. Loidl Salami Selektion (ab 2 Pkg. 2,89 €)", "10x Bio Vollkornspitz (0,75 €)".',
-    '   - WICHTIG für Bedienungstheke/Feinkost: Wenn "In Bedienung", "Bedienung" oder "Feinkost" beim Artikel steht, unbedingt "(In Bedienung)" bzw. "In Bedienung" in die Klammer-Notiz schreiben.',
+    '   - WICHTIG für Feinkost / Bedienungstheke: Wenn "In Bedienung", "Bedienung", "Feinkost", "Theke" oder "dünne Scheiben" beim Artikel ODER als Überschrift über mehreren Zeilen steht, unbedingt "(In Bedienung)" bzw. "In Bedienung" in die Klammer-Notiz jeder betroffenen Zeile schreiben (so landen alle automatisch in der Kategorie Feinkost).',
     '   - Aktionshinweise, Preise, Marken-Zusätze oder kurze Einkaufshinweise in runde Klammern (...) ans Zeilenende setzen.',
     '   - Auch Aufgaben wie "Medikamente von e-Card abholen" oder "1x Rezept einlösen (Pflaster + Salben 2x)" jeweils als eigene Zeile unter der passenden # Apotheke aufführen.',
     '4. DURCHGESTRICHENE Einträge auf dem Zettel STRIKT IGNORIEREN.',
@@ -680,7 +680,7 @@ export function buildVoiceInputPrompt({
     '   - Erlaubte Einheiten: Stk. (oder mit 2x / weglassen bei 1), dag, g, kg, Pkg., l',
     '   - Gesprochene Zahlen & Einheiten sauber umwandeln: "zwei Liter Milch" -> "2 l Milch", "dreihundert Gramm Beinschinken in Bedienung" -> "300 g Beinschinken (In Bedienung)", "ein halbes Kilo Topfen" -> "0,5 kg Topfen", "fünfzehn Deka Extrawurst" -> "15 dag Extrawurst", "zwei Packungen Salami" -> "2 Pkg. Salami", "sechs Semmeln" -> "6x Semmeln".',
     '   - Österreichische Begriffe exakt beibehalten (Paradeiser, Erdäpfel, Topfen, Schlagobers, Beinschinken, Kornspitz, Krapfen, Semmeln, dag).',
-    '   - WICHTIG: Wenn "in Bedienung", "Bedienung", "Feinkost" oder "Theke" gesagt wird, unbedingt "(In Bedienung)" bzw. "In Bedienung" in die Klammer-Notiz schreiben.',
+    '   - WICHTIG: Wenn "in Bedienung", "Bedienung", "Feinkost", "Theke" oder "dünne Scheiben" gesagt wird, unbedingt "(In Bedienung)" in die Klammer-Notiz schreiben (landet automatisch in Feinkost).',
     '   - Füllwörter und Höflichkeitsfloskeln ("bitte", "ich brauche noch", "schreib auf", "ähm", "und dann noch") weglassen.',
   ];
 
@@ -832,7 +832,7 @@ export function buildCategoryClassificationPrompt(items) {
     validList,
     '',
     'Regeln:',
-    '- Nutze "service_counter" NUR wenn der Artikel ausdrücklich "In Bedienung" / "Feinkost" ist.',
+    '- Nutze "service_counter" (Feinkost) NUR wenn der Artikel ausdrücklich "In Bedienung" / "Feinkost" / "Theke" / "dünne Scheiben" ist.',
     '- Apotheken-, Drogerie-, Putz- und Haushaltsartikel gehören zu "drugstore_household".',
     '- Nutze "other" wirklich nur, wenn überhaupt keine Kategorie passt (z. B. "Abholschein", "Rezept").',
     '',

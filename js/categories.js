@@ -8,7 +8,7 @@ export const CATEGORIES = Object.freeze([
   Object.freeze({ id: 'bakery', label: 'Brot & Gebäck', shortLabel: 'Brot & Geb.' }),
   Object.freeze({ id: 'dairy', label: 'Kühlregal & Milch', shortLabel: 'Kühlregal' }),
   Object.freeze({ id: 'meat_fish', label: 'Fleisch/Wurst/Fisch', shortLabel: 'Fleisch/Fisch' }),
-  Object.freeze({ id: 'service_counter', label: 'In Bedienung', shortLabel: 'In Bedienung' }),
+  Object.freeze({ id: 'service_counter', label: 'Feinkost', shortLabel: 'Feinkost' }),
   Object.freeze({ id: 'frozen', label: 'Tiefkühl', shortLabel: 'Tiefkühl' }),
   Object.freeze({ id: 'dry_baking', label: 'Trockensortiment & Backen', shortLabel: 'Trocken & Backen' }),
   Object.freeze({ id: 'canned_oils_spices', label: 'Konserven/Öle/Gewürze', shortLabel: 'Konserven & Öle' }),
@@ -391,37 +391,28 @@ function escapeRegex(str) {
 }
 
 const SERVICE_COUNTER_RE =
-  /(^|[\s/\-,·;|()])(?:in\s+bedienung|bedienungstheke|feinkosttheke|feinkost|wursttheke|käsetheke|fleischtheke|bedienung)($|[\s/\-,·;|()])/;
+  /(^|[\s/\-,·;|()])(?:in\s+bedienung|bedienungstheke|feinkosttheke|feinkost|wursttheke|käsetheke|fleischtheke|bedienung|von\s+der\s+theke|an\s+der\s+theke|theke|dünne\s+scheiben|dünn\s+geschnitten|frisch\s+(?:auf)?geschnitten|aufgeschnitten|vom\s+block|aus\s+der\s+vitrine)($|[\s/\-,·;|()])/;
+
+const SERVICE_COUNTER_NOTE_ONLY_RE = /(^|[\s/\-,·;|()])offen($|[\s/\-,·;|()])/;
 
 export function hasServiceCounterSignal(name = '', note = '') {
   const normNote = normalizeItemName(note);
-  if (normNote && SERVICE_COUNTER_RE.test(normNote)) return true;
+  if (
+    normNote &&
+    (SERVICE_COUNTER_RE.test(normNote) || SERVICE_COUNTER_NOTE_ONLY_RE.test(normNote))
+  ) {
+    return true;
+  }
   const normName = normalizeItemName(name);
   if (normName && SERVICE_COUNTER_RE.test(normName)) return true;
   return false;
 }
 
-/**
- * Ordnet einen Artikelnamen (optional inkl. Notiz) offline einer der 11 Supermarkt-Kategorien zu.
- * Priorität: 1) explizites „In Bedienung“-Signal in Notiz, 2) learnedCategories,
- * 3) „In Bedienung“-Signal im Namen, 4) TK-Signal, 5) AT-Wörterbuch (Komposita-sicher), 6) 'other'.
- */
-export function categorizeItem(name, learnedCategories = {}, note = '') {
-  if (hasServiceCounterSignal('', note)) {
-    return 'service_counter';
-  }
+export function isDeliDagCategory(categoryId) {
+  return categoryId === 'meat_fish' || categoryId === 'dairy';
+}
 
-  const key = normalizeItemName(name);
-  if (!key) return 'other';
-
-  if (learnedCategories && isValidCategory(learnedCategories[key])) {
-    return learnedCategories[key];
-  }
-
-  if (hasServiceCounterSignal(key, '')) {
-    return 'service_counter';
-  }
-
+function matchDictionaryCategory(key) {
   const tokens = key.split(/[\s/\-,]+/).filter(Boolean);
 
   if (
@@ -471,6 +462,58 @@ export function categorizeItem(name, learnedCategories = {}, note = '') {
   }
 
   return bestCategory;
+}
+
+/**
+ * Ermittelt die reguläre Kategorie eines Artikels ohne Feinkost-Signale
+ * (z. B. beim Zurückverschieben aus „Feinkost“ im Artikel-Detail, v38).
+ */
+export function resolveNonDeliCategory(name, learnedCategories = {}) {
+  const key = normalizeItemName(name);
+  if (!key) return 'other';
+  if (
+    learnedCategories &&
+    isValidCategory(learnedCategories[key]) &&
+    learnedCategories[key] !== 'service_counter'
+  ) {
+    return learnedCategories[key];
+  }
+  return matchDictionaryCategory(key);
+}
+
+/**
+ * Ordnet einen Artikelnamen (optional inkl. Notiz & Einheit) offline einer der 11 Supermarkt-Kategorien zu.
+ * Priorität: 1) explizites Feinkost-/Bedienungs-Signal in Notiz, 2) learnedCategories (+ dag-Feinkost-Check),
+ * 3) Feinkost-/Bedienungs-Signal im Namen, 4) TK-/AT-Wörterbuch (+ dag bei Wurst/Käse -> Feinkost), 5) 'other'.
+ */
+export function categorizeItem(name, learnedCategories = {}, note = '', unit = '') {
+  if (hasServiceCounterSignal('', note)) {
+    return 'service_counter';
+  }
+
+  const key = normalizeItemName(name);
+  if (!key) return 'other';
+
+  const isDag = String(unit ?? '').trim().toLowerCase() === 'dag';
+
+  if (learnedCategories && isValidCategory(learnedCategories[key])) {
+    const learned = learnedCategories[key];
+    if (isDag && isDeliDagCategory(learned)) {
+      return 'service_counter';
+    }
+    return learned;
+  }
+
+  if (hasServiceCounterSignal(key, '')) {
+    return 'service_counter';
+  }
+
+  const dictCategory = matchDictionaryCategory(key);
+  if (isDag && isDeliDagCategory(dictCategory)) {
+    return 'service_counter';
+  }
+
+  return dictCategory;
 }
 
 export const detectCategory = categorizeItem;

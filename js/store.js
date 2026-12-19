@@ -11,10 +11,12 @@ import {
   compareDeAT,
   detectCategory,
   hasServiceCounterSignal,
+  isDeliDagCategory,
   isValidCategory,
   mergeVisibleCategoryOrder,
   normalizeCategoryOrder,
   normalizeItemName,
+  resolveNonDeliCategory,
 } from './categories.js';
 
 export const DB_NAME = 'einkaufsapp-db';
@@ -801,7 +803,7 @@ export function applyAddListItem(list, payload, learnedCategories = {}) {
     : null;
   const resolvedCategory = isValidCategory(payload.category)
     ? payload.category
-    : categorizeItem(cleanName, learnedCategories, cleanNote);
+    : categorizeItem(cleanName, learnedCategories, cleanNote, targetUnit);
 
   const normTarget = normalizeItemName(cleanName);
   const existing = list.find((item) => {
@@ -3976,7 +3978,7 @@ export function addListItem(
   let resolvedRef = catalogRef;
   const resolvedCategory = isValidCategory(category)
     ? category
-    : categorizeItem(cleanName, state.learnedCategories);
+    : categorizeItem(cleanName, state.learnedCategories, note, cleanUnit);
 
   if (!resolvedRef && alsoSaveToCatalog === 'client') {
     const cli = addClientOnlyItem(clientId, {
@@ -4076,12 +4078,14 @@ export function toggleCatalogItemInShop(
 export function updateListItem(
   itemId,
   { name, qty, unit, note, category, status },
-  clientId = state?.activeClientId
+  clientId = state?.activeClientId,
+  { learn = true } = {}
 ) {
   const list = getListForClient(clientId);
   const item = list.find((entry) => entry.id === itemId);
   if (!item) return null;
 
+  const previousList = cloneDeep(list);
   let categoryLearned = false;
   const cleanName = String(name ?? item.name).trim();
   if (cleanName) item.name = cleanName;
@@ -4095,7 +4099,7 @@ export function updateListItem(
     item.note = String(note).trim();
   }
   if (isValidCategory(category)) {
-    if (category !== item.category) {
+    if (learn && category !== item.category) {
       learnCategory(item.name, category);
       categoryLearned = true;
     }
@@ -4106,7 +4110,35 @@ export function updateListItem(
   }
   item.updatedAt = Date.now();
   commit();
-  return { item, categoryLearned };
+  return { item, categoryLearned, clientId, previousList };
+}
+
+/**
+ * Schiebt einen Einkaufslisten-Artikel per 1 Tap nur für diesen Einkauf in „Feinkost“
+ * oder zurück in seine reguläre Kategorie (ohne learnedCategories zu überschreiben, v38).
+ */
+export function toggleListItemFeinkost(itemId, clientId = state?.activeClientId) {
+  const list = getListForClient(clientId);
+  const item = list.find((entry) => entry.id === itemId);
+  if (!item) return null;
+
+  const movingToFeinkost = item.category !== 'service_counter';
+  const nextCategory = movingToFeinkost
+    ? 'service_counter'
+    : resolveNonDeliCategory(item.name, state?.learnedCategories || {});
+
+  const res = updateListItem(
+    itemId,
+    { category: nextCategory },
+    clientId,
+    { learn: false }
+  );
+  if (!res) return null;
+  return {
+    ...res,
+    movingToFeinkost,
+    nextCategory,
+  };
 }
 
 export function setItemQty(itemId, newQty, clientId = state?.activeClientId) {
@@ -4999,14 +5031,17 @@ export function resolveQuickSubmitPayload(rawValue, mergedCatalog = []) {
 
   if (exact) {
     const resolvedNote = parsed.hasExplicitNote ? parsed.note : exact.note || '';
+    const resolvedUnit = parsed.hasExplicitUnit ? parsed.unit : exact.unit || '';
+    const isDagFeinkost = resolvedUnit === 'dag' && isDeliDagCategory(exact.category);
     return {
       name: exact.name,
       qty: parsed.hasExplicitQty ? parsed.qty : exact.defaultQty || 1,
-      unit: parsed.hasExplicitUnit ? parsed.unit : exact.unit || '',
+      unit: resolvedUnit,
       note: resolvedNote,
-      category: hasServiceCounterSignal(exact.name, resolvedNote)
-        ? 'service_counter'
-        : exact.category,
+      category:
+        hasServiceCounterSignal(exact.name, resolvedNote) || isDagFeinkost
+          ? 'service_counter'
+          : exact.category,
       catalogRef: { baseId: exact.baseId, clientItemId: exact.clientItemId },
     };
   }
@@ -5614,10 +5649,15 @@ export function analyzeBulkImport(
       : null;
     const catalogMatch = mergedMatch || baseMatch || null;
 
-    const category = hasServiceCounterSignal(entry.name, entry.note)
-      ? 'service_counter'
-      : catalogMatch?.category ||
-        detectCategory(entry.name, appState.learnedCategories || {}, entry.note);
+    const baseOrDetectedCategory =
+      catalogMatch?.category ||
+      detectCategory(entry.name, appState.learnedCategories || {}, entry.note, entry.unit);
+    const isDagFeinkost =
+      entry.unit === 'dag' && isDeliDagCategory(baseOrDetectedCategory);
+    const category =
+      hasServiceCounterSignal(entry.name, entry.note) || isDagFeinkost
+        ? 'service_counter'
+        : baseOrDetectedCategory;
 
     const isSelectionTarget =
       resolvedTarget === 'shop_selection' || resolvedTarget === 'client_selection';

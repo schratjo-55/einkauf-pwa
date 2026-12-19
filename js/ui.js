@@ -10,6 +10,7 @@ import {
   compareDeAT,
   detectCategory,
   normalizeItemName,
+  resolveNonDeliCategory,
 } from './categories.js';
 import {
   CLIENT_COLORS,
@@ -3875,6 +3876,45 @@ export function createUI(actions) {
       const form = el('form', 'sheet-body');
       form.style.padding = '0';
 
+      // 1-Tap Schnell-Button für Feinkost (Bedienungstheke) ganz oben (v38)
+      const isInFeinkost = item.category === 'service_counter';
+      const fallbackCatId = resolveNonDeliCategory(
+        item.name,
+        state?.learnedCategories || {}
+      );
+      const fallbackCatLabel = CATEGORY_MAP[fallbackCatId]?.label || 'Sonstiges';
+      const feinkostBtn = el(
+        'button',
+        isInFeinkost ? 'feinkost-quick-btn is-active' : 'feinkost-quick-btn'
+      );
+      feinkostBtn.type = 'button';
+      const fkTextWrap = el('span', 'feinkost-quick-text');
+      fkTextWrap.append(
+        el(
+          'span',
+          'feinkost-quick-title',
+          isInFeinkost ? 'In Feinkost (Bedienung)' : 'In Feinkost verschieben'
+        ),
+        el(
+          'span',
+          'feinkost-quick-sub',
+          isInFeinkost
+            ? `1 Tap → zurück zu „${fallbackCatLabel}“`
+            : '1 Tap · nur für diesen Einkauf an die Theke'
+        )
+      );
+      const fkBadge = el(
+        'span',
+        'feinkost-quick-pill',
+        isInFeinkost ? 'Zurück' : '→ Feinkost'
+      );
+      feinkostBtn.append(fkTextWrap, fkBadge);
+      feinkostBtn.addEventListener('click', () => {
+        actions.onToggleItemFeinkost?.(item);
+        close();
+      });
+      form.appendChild(feinkostBtn);
+
       const nameField = el('div', 'form-field');
       nameField.appendChild(el('label', 'form-label', 'Artikelname'));
       const nameInput = el('input', 'form-input');
@@ -6091,8 +6131,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v37`
-          : `Speicher: ${persistLabel} · v37`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v38`
+          : `Speicher: ${persistLabel} · v38`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

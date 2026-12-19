@@ -20,7 +20,7 @@ import {
   testGeminiConnection,
   transcribeVoiceShoppingAudio,
 } from './scanner.js';
-import { normalizeItemName } from './categories.js';
+import { CATEGORY_MAP, normalizeItemName } from './categories.js';
 
 const viewState = {
   activeTab: 'list', // 'list' | 'catalog'
@@ -698,6 +698,19 @@ const actions = {
 
   onOpenItemDetail(item) {
     ui.openItemDetailSheet(item, store.getActiveClient(), store.getState());
+  },
+
+  onToggleItemFeinkost(item) {
+    const res = store.toggleListItemFeinkost(item.id);
+    if (!res) return;
+    const targetLabel = res.movingToFeinkost
+      ? 'Feinkost'
+      : CATEGORY_MAP[res.nextCategory]?.label || 'Sonstiges';
+    ui.showSnackbar(`„${res.item.name}“ → ${targetLabel}`, {
+      undoLabel: 'Rückgängig',
+      durationMs: 4500,
+      onUndo: () => store.restoreListSnapshot(res.clientId, res.previousList),
+    });
   },
 
   onSaveListItem(item, updated) {

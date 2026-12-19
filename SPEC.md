@@ -249,7 +249,7 @@ Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Gesch
 | 2 | `bakery` | Brot & Gebäck | Semmeln, Kornspitz, Salzstangerl, Weckerl, Kipferl, Schwarzbrot, Topfengolatsche |
 | 3 | `dairy` | Kühlregal & Milch | Vollmilch, Topfen, Schlagobers, Sauerrahm, Teebutter, Bergkäse, Liptauer, Eier, Germ |
 | 4 | `meat_fish` | Fleisch/Wurst/Fisch | Faschiertes, Extrawurst, Leberkäse, Käsekrainer, Frankfurter, Beinschinken, Hendl, Lachs |
-| 5 | `service_counter` | In Bedienung | Alle Feinkost-/Bedienungstheken-Artikel (automatisch erkannt bei „In Bedienung“ / „Feinkost“ in Name oder Notiz) |
+| 5 | `service_counter` | Feinkost | Alle Feinkost-/Bedienungstheken-Artikel (automatisch erkannt bei „In Bedienung“ / „Feinkost“ / „Theke“ / „dünne Scheiben“ / „offen“ sowie `dag`-Mengen bei Wurst/Käse; 1-Tap-Button im Artikel-Detail) |
 | 6 | `frozen` | Tiefkühl | TK-Spinat, TK-Erbsen, Pommes, Fischstäbchen, Speiseeis, TK-Pizza, Germknödel |
 | 7 | `dry_baking` | Trockensortiment & Backen | Glattes/Griffiges Mehl, Staubzucker, Grieß, Fleckerl, Semmelbrösel, Reis, Kaffee, Müsli |
 | 8 | `canned_oils_spices` | Konserven/Öle/Gewürze | Kürbiskernöl, Olivenöl, Essig, Estragonsenf, Paradeismark, Essiggurkerl, Suppenwürfel |
@@ -494,7 +494,7 @@ Die Standard-Laufweg-Reihenfolge ist fest definiert und kann pro `(Klient, Gesch
   - `lang: "de-AT"`, `display: "standalone"`, `orientation: "portrait"`, `background_color: "#111315"`, `theme_color: "#111315"`.
   - PNG-Icons (`./icons/icon-192.png` `any`, `./icons/icon-512.png` `any`, `./icons/maskable-512.png` `maskable`) sowie `./icons/apple-touch-icon.png` (180×180, vollflächiges `#111315`) + iOS-Standalone-Meta-Tags in `index.html`.
 - **`sw.js`:**
-  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v37`, inkl. `./js/scanner.js`).
+  - Versionierter App-Shell-Cache (`einkaufsapp-shell-v38`, inkl. `./js/scanner.js`).
   - Registrierung in `js/app.js` mit `{ scope: './', updateViaCache: 'none' }` gegen die 10-Minuten-HTTP-Cache-Falle von GitHub Pages.
   - `install`: Precached alle vorhandenen App-Shell-Dateien relativ (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, alle `./js/*.js`, `./icons/*.png` inkl. `apple-touch-icon.png`) explizit via `new Request(url, { cache: 'reload' })`. Kein automatisches `skipWaiting()`, damit laufende Sitzungen nicht mitten im Einkauf unterbrochen werden.
   - `activate`: Löscht veraltete Caches und übernimmt Kontrolle (`clients.claim()`).
