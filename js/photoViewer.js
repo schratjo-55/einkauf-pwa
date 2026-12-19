@@ -464,6 +464,16 @@ const PV_ICONS = {
     svgIcon([
       { d: 'M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
     ]),
+  sparkle: () =>
+    svgIcon([
+      {
+        d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '1.8',
+        'stroke-linejoin': 'round',
+      },
+    ]),
 };
 
 function el(tag, className, text) {
@@ -477,6 +487,8 @@ export function createPhotoViewer({
   rootEl,
   onUpdateMarkers,
   onRequestAddPhoto,
+  onRequestAiScan,
+  canAiScan = () => false,
   onDeletePhoto,
   onOpen,
   onClose,
@@ -704,6 +716,10 @@ export function createPhotoViewer({
       dom.prevBtn.disabled = currentIndex <= 0;
       dom.nextBtn.disabled = currentIndex >= photos.length - 1;
     }
+
+    if (dom.aiScanBtn) {
+      dom.aiScanBtn.hidden = !(typeof onRequestAiScan === 'function' && canAiScan() && photos.length > 0);
+    }
   }
 
   function cancelMarkSession() {
@@ -806,13 +822,26 @@ export function createPhotoViewer({
     });
     pageNav.append(prevBtn, pageLabel, nextBtn);
 
+    const aiScanBtn = el('button', 'pv-ai-btn');
+    aiScanBtn.type = 'button';
+    aiScanBtn.hidden = true;
+    aiScanBtn.setAttribute('aria-label', 'Foto-Zettel mit KI als Artikelliste auslesen');
+    aiScanBtn.append(PV_ICONS.sparkle(), el('span', '', 'KI-Scan'));
+    aiScanBtn.addEventListener('click', () => {
+      if (typeof onRequestAiScan === 'function' && photos.length > 0) {
+        const snapshot = photos.slice();
+        close();
+        onRequestAiScan(snapshot);
+      }
+    });
+
     const closeBtn = el('button', 'pv-icon-btn');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Foto-Zettel schließen');
     closeBtn.appendChild(PV_ICONS.close());
     closeBtn.addEventListener('click', () => close());
 
-    header.append(titleWrap, pageNav, closeBtn);
+    header.append(titleWrap, pageNav, aiScanBtn, closeBtn);
 
     // Stage
     const stage = el('div', 'pv-stage');
@@ -933,6 +962,7 @@ export function createPhotoViewer({
       prevBtn,
       pageLabel,
       nextBtn,
+      aiScanBtn,
       stage,
       layer,
       img,

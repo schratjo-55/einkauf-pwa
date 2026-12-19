@@ -28,6 +28,7 @@ import {
   formatNumberDeAT,
   formatQty,
   getActiveShop,
+  getAiSecrets,
   getAlphabeticalClients,
   getCatalogItemId,
   getCatalogScopeCounts,
@@ -42,6 +43,7 @@ import {
   getUiComplexityState,
   getUnusedBaseCatalogItems,
   hasCustomShopCategoryOrder,
+  hasGeminiApiKey,
   isItemInActiveCuratedSelection,
   isItemInClientSelection,
   isItemInShopSelection,
@@ -54,6 +56,14 @@ import {
   shouldShowUnusedCatalogFilter,
   stepQty,
 } from './store.js';
+import {
+  GEMINI_THINKING_LEVELS,
+  buildModelSelectOptions,
+  getModelShortLabel,
+  getThinkingLevelLabel,
+  normalizeModelId,
+  normalizeThinkingLevel,
+} from './scanner.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const UNUSED_CATEGORY_FILTER = '__unused__';
@@ -263,6 +273,41 @@ const ICONS = {
           stroke: 'currentColor',
           'stroke-width': '1.9',
           'stroke-linejoin': 'round',
+        },
+      ],
+      'icon icon-sm'
+    ),
+  sparkle: () =>
+    createSvgIcon(
+      [
+        {
+          d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linejoin': 'round',
+        },
+      ],
+      'icon icon-sm'
+    ),
+  eye: () =>
+    createSvgIcon(
+      [
+        {
+          d: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linejoin': 'round',
+        },
+        {
+          tag: 'circle',
+          cx: '12',
+          cy: '12',
+          r: '2.8',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
         },
       ],
       'icon icon-sm'
@@ -636,7 +681,6 @@ export function createUI(actions) {
     clientSwitcherBtn: document.getElementById('client-switcher-btn'),
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
-    headerOtherOpenBadge: document.getElementById('header-other-open-badge'),
     shopSwitcherBtn: document.getElementById('shop-switcher-btn'),
     headerShopName: document.getElementById('header-shop-name'),
     headerShopCount: document.getElementById('header-shop-count'),
@@ -1348,27 +1392,9 @@ export function createUI(actions) {
       }
       dom.clientSwitcherBtn.hidden = true;
       if (dom.shopSwitcherBtn) dom.shopSwitcherBtn.hidden = true;
-      if (dom.headerOtherOpenBadge) dom.headerOtherOpenBadge.hidden = true;
     } else {
       if (dom.headerSimpleTitle) dom.headerSimpleTitle.hidden = true;
       dom.clientSwitcherBtn.hidden = !hasMultiplePersons;
-
-      if (hasMultiplePersons && dom.headerOtherOpenBadge) {
-        const switcherData = buildClientSwitcherData(state, viewState.photoCountsByKey);
-        const otherOpen = switcherData.otherOpenClientsCount;
-        if (otherOpen > 0) {
-          dom.headerOtherOpenBadge.hidden = false;
-          dom.headerOtherOpenBadge.textContent = `+${otherOpen}`;
-          dom.headerOtherOpenBadge.title =
-            otherOpen === 1
-              ? '1 weitere Person mit offenen Artikeln'
-              : `${otherOpen} weitere Personen mit offenen Artikeln`;
-        } else {
-          dom.headerOtherOpenBadge.hidden = true;
-        }
-      } else if (dom.headerOtherOpenBadge) {
-        dom.headerOtherOpenBadge.hidden = true;
-      }
 
       if (dom.shopSwitcherBtn) {
         dom.shopSwitcherBtn.hidden = false;
@@ -2006,7 +2032,9 @@ export function createUI(actions) {
       grip.appendChild(ICONS.grip());
       headerLeft.append(grip, el('h2', 'section-title', cat.label));
 
-      header.append(headerLeft, el('span', 'section-count', String(catItems.length)));
+      const divider = el('span', 'section-divider');
+      divider.setAttribute('aria-hidden', 'true');
+      header.append(headerLeft, divider, el('span', 'section-count', String(catItems.length)));
 
       const ul = el('ul', 'item-list');
       for (const item of catItems) {
@@ -2040,8 +2068,11 @@ export function createUI(actions) {
     if (outOfStockItems.length > 0) {
       const oosSection = el('section', 'section-out-of-stock');
       const header = el('div', 'section-header');
+      const oosDivider = el('span', 'section-divider');
+      oosDivider.setAttribute('aria-hidden', 'true');
       header.append(
         el('h2', 'section-title', 'Ausverkauft'),
+        oosDivider,
         el('span', 'section-count', String(outOfStockItems.length))
       );
       const ul = el('ul', 'item-list');
@@ -4448,16 +4479,25 @@ export function createUI(actions) {
     );
   }
 
-  // --- Bottom-Sheet: Kontextsensitiver Bulk-Text-Import ---
+  // --- Bottom-Sheet: Kontextsensitiver Bulk-Text-Import (inkl. Gemini Foto-Scan, v31) ---
 
-  function openBulkImportSheet(state, viewState = {}) {
+  function openBulkImportSheet(state, viewState = {}, options = {}) {
     const ctx = resolveBulkImportContext(state, viewState);
     const { activeClient, activeShop } = ctx;
 
     openSheet(
       'Liste einfügen',
-      (body, close) => {
+      (body, close, onClose) => {
         let target = ctx.defaultTarget;
+        let scanAbortController = null;
+        let isScanning = false;
+
+        onClose(() => {
+          if (scanAbortController) {
+            scanAbortController.abort();
+            scanAbortController = null;
+          }
+        });
 
         const form = el('form', 'sheet-sticky-form');
 
@@ -4499,11 +4539,23 @@ export function createUI(actions) {
         }
         form.appendChild(targetField);
 
-        // Label-Zeile mit 1-Tap „Einfügen“-Button aus der Zwischenablage
+        // Label-Zeile mit 1-Tap „Foto-Scan“ (Gemini API) & „Einfügen“
         const textField = el('div', 'form-field');
         const labelRow = el('div', 'bulk-label-row');
-        const textLabel = el('label', 'form-label', 'Artikel (ein Eintrag pro Zeile)');
+        const textLabel = el('label', 'form-label', 'Artikel (1 pro Zeile)');
         textLabel.setAttribute('for', 'bulk-import-textarea');
+
+        const labelActions = el('div', 'bulk-label-actions');
+
+        const scanBtn = el('button', 'bulk-scan-btn');
+        scanBtn.type = 'button';
+        scanBtn.append(ICONS.sparkle(), el('span', '', 'Foto-Scan'));
+        scanBtn.setAttribute(
+          'aria-label',
+          hasGeminiApiKey()
+            ? 'Einkaufszettel-Foto(s) mit Gemini auslesen'
+            : 'KI-Foto-Scan (Gemini API) einrichten'
+        );
 
         const pasteBtn = el('button', 'bulk-paste-btn');
         pasteBtn.type = 'button';
@@ -4537,16 +4589,107 @@ export function createUI(actions) {
           }
         });
 
-        labelRow.append(textLabel, pasteBtn);
+        labelActions.append(scanBtn, pasteBtn);
+        labelRow.append(textLabel, labelActions);
         textField.appendChild(labelRow);
+
+        const scanStatusBar = el('div', 'ai-scan-status');
+        scanStatusBar.hidden = true;
+        const scanStatusText = el('span', 'ai-scan-status-text', '');
+        const scanCancelBtn = el('button', 'ai-scan-cancel-btn', 'Abbrechen');
+        scanCancelBtn.type = 'button';
+        scanCancelBtn.addEventListener('click', () => {
+          if (scanAbortController) {
+            scanAbortController.abort();
+          }
+        });
+        scanStatusBar.append(scanStatusText, scanCancelBtn);
+        textField.appendChild(scanStatusBar);
 
         const textarea = el('textarea', 'form-textarea');
         textarea.id = 'bulk-import-textarea';
         textarea.placeholder =
           '@ Frau Huber\n# Billa Plus\n2x Vollmilch (bio)\n300 g Beinschinken (In Bedienung)\n# Spar\n10x Vollkornspitz';
         textarea.setAttribute('aria-label', 'Artikelliste zum Importieren');
+        if (typeof options.initialText === 'string' && options.initialText.trim()) {
+          textarea.value = options.initialText.trim();
+        }
         textField.appendChild(textarea);
         form.appendChild(textField);
+
+        async function runAiScan(filesOrPhotos) {
+          if (!filesOrPhotos || filesOrPhotos.length === 0 || isScanning) return;
+          if (!hasGeminiApiKey()) {
+            openAiSettingsSheet();
+            return;
+          }
+          isScanning = true;
+          scanAbortController = new AbortController();
+          scanBtn.disabled = true;
+          pasteBtn.disabled = true;
+          scanStatusBar.hidden = false;
+          scanStatusBar.className = 'ai-scan-status is-loading';
+          scanCancelBtn.hidden = false;
+
+          const aiCfg = getAiSecrets();
+          const modelLabel = getModelShortLabel(aiCfg.geminiModel);
+          const lvlLabel = getThinkingLevelLabel(aiCfg.geminiThinkingLevel);
+          const cnt = filesOrPhotos.length;
+          scanStatusText.textContent =
+            cnt === 1
+              ? `Zettel wird mit ${modelLabel} (${lvlLabel}) gelesen…`
+              : `${cnt} Fotos werden mit ${modelLabel} (${lvlLabel}) gelesen…`;
+
+          try {
+            const result = await actions.onScanPhotosWithGemini(filesOrPhotos, {
+              signal: scanAbortController.signal,
+            });
+            const scanned = String(result?.text || '').trim();
+            if (!scanned) {
+              throw new Error('Keine lesbaren Artikel auf dem Foto erkannt.');
+            }
+            if (textarea.value.trim().length > 0) {
+              textarea.value = `${textarea.value.replace(/\s+$/, '')}\n${scanned}`;
+            } else {
+              textarea.value = scanned;
+            }
+            updatePreview();
+            scanStatusBar.className = 'ai-scan-status is-success';
+            scanCancelBtn.hidden = true;
+            scanStatusText.textContent = `✓ Zettel ausgelesen (${modelLabel}) – kurz prüfen & übernehmen`;
+          } catch (err) {
+            if (err?.name === 'AbortError') {
+              scanStatusBar.hidden = true;
+            } else {
+              scanStatusBar.className = 'ai-scan-status is-error';
+              scanCancelBtn.hidden = true;
+              scanStatusText.textContent =
+                err?.message || 'KI-Scan fehlgeschlagen. Bitte erneut versuchen.';
+            }
+          } finally {
+            isScanning = false;
+            scanAbortController = null;
+            scanBtn.disabled = false;
+            pasteBtn.disabled = false;
+          }
+        }
+
+        scanBtn.addEventListener('click', () => {
+          if (isScanning) return;
+          if (!hasGeminiApiKey()) {
+            openAiSettingsSheet();
+            return;
+          }
+          actions.onTriggerAiScanPicker((files) => {
+            runAiScan(files);
+          });
+        });
+
+        if (Array.isArray(options.autoScanPhotos) && options.autoScanPhotos.length > 0) {
+          queueMicrotask(() => {
+            runAiScan(options.autoScanPhotos);
+          });
+        }
 
         const statsEl = el('div', 'bulk-stats', 'Noch keine Artikel eingegeben.');
         const previewWrap = el('div', 'bulk-preview-list');
@@ -5102,8 +5245,8 @@ export function createUI(actions) {
         desc: 'Rechts wischen hakt ab (oder öffnet wieder); links wischen markiert in der Einkaufsliste als „Ausverkauft“ bzw. entfernt in einer Geschäfts-/Personen-Auswahlliste nur dort.',
       },
       {
-        title: 'Geschäfts-Chips & Sortieren',
-        desc: 'Geschäfts-Chips sortieren sich beim Öffnen der Einkaufsliste automatisch nach offenen Einträgen und bleiben beim Abhaken ruhig stehen; feste Reihenfolge in der Auswahlliste per Long-Press änderbar.',
+        title: 'Person, Geschäft & KI-Scan',
+        desc: 'Oben sitzen Personen- und Geschäfts-Dropdown kompakt nebeneinander; links vor ⋮ schaltest du zwischen Einkaufsliste & Auswahlliste um. Im Clipboard-Button unten kannst du per „Foto-Scan“ ganze Einkaufszettel direkt mit Gemini auslesen.',
       },
       {
         title: '⋮⋮-Griff & Geschäft wechseln',
@@ -5132,6 +5275,261 @@ export function createUI(actions) {
       okBtn.addEventListener('click', close);
       body.appendChild(okBtn);
     });
+  }
+
+  // --- Bottom-Sheet: KI-Zettel-Scan (Google AI Studio / Gemini API, v31) ---
+
+  function openAiSettingsSheet() {
+    const initial = getAiSecrets();
+
+    openSheet(
+      'KI-Zettel-Scan (Gemini)',
+      (body, close, onClose) => {
+        let selectedThinking = normalizeThinkingLevel(initial.geminiThinkingLevel);
+        let dynamicModels = [];
+        let activeTestController = null;
+
+        onClose(() => {
+          if (activeTestController) {
+            activeTestController.abort();
+            activeTestController = null;
+          }
+        });
+
+        const form = el('form', 'sheet-sticky-form');
+
+        const infoCard = el('div', 'info-card');
+        infoCard.append(
+          el('span', 'info-card-title', 'Direkt über deinen Google AI Studio Key'),
+          el(
+            'span',
+            '',
+            'Der API-Key wird ausschließlich lokal auf diesem Gerät gespeichert (IndexedDB) und niemals in ein JSON-Backup exportiert.'
+          )
+        );
+        form.appendChild(infoCard);
+
+        // API-Key Eingabe mit Anzeigen/Verbergen
+        const keyField = el('div', 'form-field');
+        const keyLabel = el('label', 'form-label', 'Gemini API-Key');
+        keyLabel.setAttribute('for', 'ai-api-key-input');
+
+        const keyWrap = el('div', 'ai-key-input-wrap');
+        const keyInput = el('input', 'form-input ai-key-input');
+        keyInput.id = 'ai-api-key-input';
+        keyInput.type = 'password';
+        keyInput.autocomplete = 'off';
+        keyInput.spellcheck = false;
+        keyInput.placeholder = 'AIza… oder AQ.…';
+        keyInput.value = initial.geminiApiKey || '';
+
+        const eyeBtn = el('button', 'icon-btn ai-eye-btn');
+        eyeBtn.type = 'button';
+        eyeBtn.setAttribute('aria-label', 'API-Key anzeigen');
+        eyeBtn.appendChild(ICONS.eye());
+        eyeBtn.addEventListener('click', () => {
+          const reveal = keyInput.type === 'password';
+          keyInput.type = reveal ? 'text' : 'password';
+          eyeBtn.classList.toggle('is-active', reveal);
+          eyeBtn.setAttribute('aria-label', reveal ? 'API-Key verbergen' : 'API-Key anzeigen');
+        });
+
+        keyWrap.append(keyInput, eyeBtn);
+        keyField.append(keyLabel, keyWrap);
+        form.appendChild(keyField);
+
+        // Modell-Auswahl + „Modelle laden“
+        const modelField = el('div', 'form-field');
+        const modelLabelRow = el('div', 'bulk-label-row');
+        const modelLabel = el('label', 'form-label', 'Gemini-Modell');
+        modelLabel.setAttribute('for', 'ai-model-select');
+
+        const loadModelsBtn = el('button', 'bulk-paste-btn', 'Modelle laden');
+        loadModelsBtn.type = 'button';
+        modelLabelRow.append(modelLabel, loadModelsBtn);
+
+        const modelSelect = el('select', 'form-select');
+        modelSelect.id = 'ai-model-select';
+
+        function populateModelSelect(currentId) {
+          const norm = normalizeModelId(currentId);
+          const opts = buildModelSelectOptions(dynamicModels, norm);
+          modelSelect.replaceChildren();
+          for (const opt of opts) {
+            const o = document.createElement('option');
+            o.value = opt.id;
+            o.textContent = opt.label;
+            if (opt.id === norm) o.selected = true;
+            modelSelect.appendChild(o);
+          }
+        }
+        populateModelSelect(initial.geminiModel);
+
+        modelField.append(
+          modelLabelRow,
+          modelSelect,
+          el(
+            'span',
+            'form-hint',
+            'Empfohlen: Gemini 4 Neon mit Denktiefe „Mittel“ (schneller: Gemini 4 Hydrogen).'
+          )
+        );
+        form.appendChild(modelField);
+
+        // Denktiefe (Thinking-Stufe: Niedrig / Mittel / Hoch)
+        const thinkField = el('div', 'form-field');
+        thinkField.appendChild(el('span', 'form-label', 'Denktiefe (Thinking-Stufe)'));
+        const thinkSeg = el('div', 'segmented');
+        const thinkBtns = [];
+
+        function syncThinking() {
+          for (const entry of thinkBtns) {
+            entry.btn.className = 'segmented-btn';
+            if (entry.id === selectedThinking) {
+              entry.btn.classList.add('is-active', 'is-primary');
+            }
+          }
+        }
+
+        for (const lvl of GEMINI_THINKING_LEVELS) {
+          const btn = el('button', 'segmented-btn', lvl.label);
+          btn.type = 'button';
+          btn.addEventListener('click', () => {
+            selectedThinking = lvl.id;
+            syncThinking();
+          });
+          thinkBtns.push({ id: lvl.id, btn });
+          thinkSeg.appendChild(btn);
+        }
+        syncThinking();
+        thinkField.append(
+          thinkSeg,
+          el(
+            'span',
+            'form-hint',
+            '„Mittel“ bietet das beste Verhältnis aus Handschrift-Treffsicherheit und Geschwindigkeit.'
+          )
+        );
+        form.appendChild(thinkField);
+
+        // Test-Zeile + Status
+        const testRow = el('div', 'sheet-actions-row');
+        const testBtn = el('button', 'btn btn-secondary', 'Verbindung testen');
+        testBtn.type = 'button';
+        testRow.appendChild(testBtn);
+
+        if (initial.geminiApiKey) {
+          const removeKeyBtn = el('button', 'btn btn-danger-soft', 'Key entfernen');
+          removeKeyBtn.type = 'button';
+          removeKeyBtn.addEventListener('click', async () => {
+            await actions.onSaveAiSettings({
+              geminiApiKey: '',
+              geminiModel: modelSelect.value,
+              geminiThinkingLevel: selectedThinking,
+            });
+            close();
+          });
+          testRow.appendChild(removeKeyBtn);
+        }
+        form.appendChild(testRow);
+
+        const statusBox = el('div', 'ai-scan-status');
+        statusBox.hidden = true;
+        form.appendChild(statusBox);
+
+        loadModelsBtn.addEventListener('click', async () => {
+          const rawKey = keyInput.value.trim();
+          if (!rawKey) {
+            statusBox.hidden = false;
+            statusBox.className = 'ai-scan-status is-error';
+            statusBox.textContent = 'Bitte zuerst deinen Gemini API-Key eingeben.';
+            keyInput.focus();
+            return;
+          }
+          if (activeTestController) activeTestController.abort();
+          activeTestController = new AbortController();
+          loadModelsBtn.disabled = true;
+          testBtn.disabled = true;
+          statusBox.hidden = false;
+          statusBox.className = 'ai-scan-status is-loading';
+          statusBox.textContent = 'Lade verfügbare Modelle aus deinem Konto…';
+          try {
+            const ids = await actions.onFetchGeminiModels(rawKey, {
+              signal: activeTestController.signal,
+            });
+            dynamicModels = ids;
+            populateModelSelect(modelSelect.value);
+            statusBox.className = 'ai-scan-status is-success';
+            statusBox.textContent = `✓ ${ids.length} verfügbare Gemini-Modelle geladen.`;
+          } catch (err) {
+            if (err?.name !== 'AbortError') {
+              statusBox.className = 'ai-scan-status is-error';
+              statusBox.textContent = err?.message || 'Modelle konnten nicht geladen werden.';
+            }
+          } finally {
+            activeTestController = null;
+            loadModelsBtn.disabled = false;
+            testBtn.disabled = false;
+          }
+        });
+
+        testBtn.addEventListener('click', async () => {
+          const rawKey = keyInput.value.trim();
+          if (!rawKey) {
+            statusBox.hidden = false;
+            statusBox.className = 'ai-scan-status is-error';
+            statusBox.textContent = 'Bitte zuerst deinen Gemini API-Key eingeben.';
+            keyInput.focus();
+            return;
+          }
+          if (activeTestController) activeTestController.abort();
+          activeTestController = new AbortController();
+          testBtn.disabled = true;
+          loadModelsBtn.disabled = true;
+          statusBox.hidden = false;
+          statusBox.className = 'ai-scan-status is-loading';
+          statusBox.textContent = `Teste ${getModelShortLabel(modelSelect.value)} (${getThinkingLevelLabel(selectedThinking)})…`;
+          try {
+            const res = await actions.onTestGeminiConnection({
+              apiKey: rawKey,
+              model: modelSelect.value,
+              thinkingLevel: selectedThinking,
+              signal: activeTestController.signal,
+            });
+            statusBox.className = 'ai-scan-status is-success';
+            statusBox.textContent = `✓ Verbindung aktiv · ${getModelShortLabel(res.model)} (${res.latencyMs} ms)`;
+          } catch (err) {
+            if (err?.name !== 'AbortError') {
+              statusBox.className = 'ai-scan-status is-error';
+              statusBox.textContent = err?.message || 'Verbindungstest fehlgeschlagen.';
+            }
+          } finally {
+            activeTestController = null;
+            testBtn.disabled = false;
+            loadModelsBtn.disabled = false;
+          }
+        });
+
+        const footer = el('div', 'sheet-sticky-footer');
+        const saveBtn = el('button', 'btn btn-primary btn-block', 'Speichern');
+        saveBtn.type = 'submit';
+        footer.appendChild(saveBtn);
+        form.appendChild(footer);
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await actions.onSaveAiSettings({
+            geminiApiKey: keyInput.value.trim(),
+            geminiModel: modelSelect.value,
+            geminiThinkingLevel: selectedThinking,
+          });
+          close();
+        });
+
+        body.appendChild(form);
+      },
+      { stickyFooter: true }
+    );
   }
 
   function openMenuSheet(state, storageInfo, viewState = {}) {
@@ -5183,6 +5581,25 @@ export function createUI(actions) {
         actions.onOpenBulkImportSheet();
       });
       dataActions.appendChild(bulkBtn);
+
+      const aiSecrets = getAiSecrets();
+      const aiConfigured = hasGeminiApiKey();
+      const aiRow = el('button', 'menu-toggle-row menu-ai-row');
+      aiRow.type = 'button';
+      const aiLeft = el('span', 'menu-ai-left');
+      aiLeft.append(ICONS.sparkle(), el('span', '', 'KI-Zettel-Scan (Gemini)'));
+      const aiStatus = el(
+        'span',
+        aiConfigured ? 'menu-ai-badge is-active' : 'menu-ai-badge',
+        aiConfigured
+          ? `${getModelShortLabel(aiSecrets.geminiModel)} · ${getThinkingLevelLabel(aiSecrets.geminiThinkingLevel)}`
+          : 'Einrichten'
+      );
+      aiRow.append(aiLeft, aiStatus);
+      aiRow.addEventListener('click', () => {
+        openAiSettingsSheet();
+      });
+      dataActions.appendChild(aiRow);
 
       const backupRow = el('div', 'sheet-actions-row');
       const exportBtn = el('button', 'btn btn-secondary', 'JSON-Export');
@@ -5257,8 +5674,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v30`
-          : `Speicher: ${persistLabel} · v30`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v31`
+          : `Speicher: ${persistLabel} · v31`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -5314,6 +5731,7 @@ export function createUI(actions) {
     openCatalogItemSheet,
     openAssignSelectionsSheet,
     openBulkImportSheet,
+    openAiSettingsSheet,
     openBackupImportConfirmSheet,
     openResetSheet,
     openMenuSheet,

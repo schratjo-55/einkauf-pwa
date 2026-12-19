@@ -10,6 +10,12 @@ import {
   createOverlayHistoryController,
 } from './ui.js';
 import { createPhotoViewer, preparePhotoBlob } from './photoViewer.js';
+import {
+  fetchAvailableGeminiModels,
+  prepareImagesForGemini,
+  scanReceiptImages,
+  testGeminiConnection,
+} from './scanner.js';
 import { normalizeItemName } from './categories.js';
 
 const viewState = {
@@ -37,6 +43,8 @@ async function syncPhotoCounts() {
 let ui = null;
 let photoViewer = null;
 let photoFileInput = null;
+let aiScanFileInput = null;
+let aiScanFileCallback = null;
 let backupFileInput = null;
 let catalogSearchTimer = null;
 let lastPersistErrorToastAt = 0;
@@ -805,8 +813,63 @@ const actions = {
     ui.openMenuSheet(store.getState(), info, viewState);
   },
 
-  onOpenBulkImportSheet() {
-    ui.openBulkImportSheet(store.getState(), viewState);
+  onOpenBulkImportSheet(options = undefined) {
+    ui.openBulkImportSheet(store.getState(), viewState, options);
+  },
+
+  async onSaveAiSettings(partial) {
+    const saved = await store.saveAiSecrets(partial);
+    ui.showSnackbar(
+      saved.geminiApiKey
+        ? 'KI-Zettel-Scan gespeichert'
+        : 'Gemini API-Key entfernt',
+      { durationMs: 2400 }
+    );
+  },
+
+  async onFetchGeminiModels(apiKey, { signal } = {}) {
+    return fetchAvailableGeminiModels(apiKey, { signal });
+  },
+
+  async onTestGeminiConnection({ apiKey, model, thinkingLevel, signal } = {}) {
+    return testGeminiConnection({ apiKey, model, thinkingLevel, signal });
+  },
+
+  onTriggerAiScanPicker(callback) {
+    if (!aiScanFileInput) return;
+    aiScanFileCallback = typeof callback === 'function' ? callback : null;
+    aiScanFileInput.value = '';
+    aiScanFileInput.click();
+  },
+
+  async onScanPhotosWithGemini(filesOrPhotos, { signal } = {}) {
+    const aiCfg = store.getAiSecrets();
+    const state = store.getState();
+    const activeClient = store.getActiveClient();
+    const activeShop = store.getActiveShop();
+    const preparedImages = await prepareImagesForGemini(filesOrPhotos);
+    const existingClients = (state?.clients || []).map((c) => c.name);
+    const shopNamesSet = new Set();
+    for (const c of state?.clients || []) {
+      for (const s of c.shops || []) {
+        if (s.id !== store.DEFAULT_SHOP_ID && s.name) {
+          shopNamesSet.add(s.name);
+        }
+      }
+    }
+    return scanReceiptImages({
+      apiKey: aiCfg.geminiApiKey,
+      model: aiCfg.geminiModel,
+      thinkingLevel: aiCfg.geminiThinkingLevel,
+      images: preparedImages,
+      context: {
+        existingClients,
+        existingShops: Array.from(shopNamesSet),
+        activeClientName: activeClient?.name || '',
+        activeShopName: activeShop?.name || '',
+      },
+      signal,
+    });
   },
 
   onPurgeUnusedCatalogItems() {
@@ -1193,6 +1256,7 @@ async function bootstrap() {
 
   ui = createUI(actions);
   photoFileInput = document.getElementById('photo-file-input');
+  aiScanFileInput = document.getElementById('ai-scan-file-input');
   backupFileInput = document.getElementById('backup-file-input');
   photoViewer = createPhotoViewer({
     rootEl: document.getElementById('photo-viewer-root'),
@@ -1201,6 +1265,17 @@ async function bootstrap() {
     },
     onRequestAddPhoto() {
       triggerPhotoPicker();
+    },
+    canAiScan() {
+      return store.hasGeminiApiKey();
+    },
+    onRequestAiScan(photosSnapshot) {
+      if (!Array.isArray(photosSnapshot) || photosSnapshot.length === 0) return;
+      const wrapped = photosSnapshot.map((p) => ({
+        blob: p.blob,
+        alreadyScaled: true,
+      }));
+      actions.onOpenBulkImportSheet({ autoScanPhotos: wrapped });
     },
     onOpen() {
       overlayHistory?.sync();
@@ -1245,6 +1320,18 @@ async function bootstrap() {
       photoFileInput.value = '';
       if (file) {
         handlePhotoFileSelected(file);
+      }
+    });
+  }
+
+  if (aiScanFileInput) {
+    aiScanFileInput.addEventListener('change', (e) => {
+      const files = Array.from(e.target.files || []);
+      aiScanFileInput.value = '';
+      const cb = aiScanFileCallback;
+      aiScanFileCallback = null;
+      if (files.length > 0 && typeof cb === 'function') {
+        cb(files);
       }
     });
   }

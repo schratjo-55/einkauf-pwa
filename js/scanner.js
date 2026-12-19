@@ -1,0 +1,563 @@
+/**
+ * Optionaler BYOK Google AI Studio / Gemini API-Client (v31):
+ * - 100 % direkter clientseitiger fetch()-Aufruf gegen generativelanguage.googleapis.com
+ * - API-Key ausschließlich im HTTP-Header (x-goog-api-key), niemals als URL-Parameter
+ * - Unterstützt 1 oder mehrere Zettel-Fotos (z. B. Vorder- & Rückseite) in einem Aufruf
+ * - Liefert direkt EinkaufsApp-kompatiblen Bulk-Text (@ Person, # Geschäft, Menge/Einheit/Notiz)
+ * - Unterstützt Thinking-Stufen (Niedrig / Mittel / Hoch) für Gemini 3 / 3.1 und Gemini 2.5
+ */
+
+import { preparePhotoBlob } from './photoViewer.js';
+
+export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
+export const DEFAULT_THINKING_LEVEL = 'medium';
+export const SCAN_MAX_DIM = 1600;
+export const SCAN_JPEG_QUALITY = 0.82;
+export const SCAN_TIMEOUT_MS = 65000;
+
+export const GEMINI_CURATED_MODELS = Object.freeze([
+  Object.freeze({
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon (Empfohlen · ideal für Zettel)',
+    shortLabel: 'Gemini 4 Neon',
+  }),
+  Object.freeze({
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen (Schnell & sparsam)',
+    shortLabel: 'Gemini 4 Hydrogen',
+  }),
+  Object.freeze({
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon (Maximale Handschrift-Tiefe)',
+    shortLabel: 'Gemini 4 Carbon',
+  }),
+  Object.freeze({
+    id: 'gemini-3-flash-preview',
+    label: 'Gemini 3 Flash (Bewährt & schnell)',
+    shortLabel: 'Gemini 3 Flash',
+  }),
+  Object.freeze({
+    id: 'gemini-3.1-pro-preview',
+    label: 'Gemini 3.1 Pro (Hohe Genauigkeit)',
+    shortLabel: 'Gemini 3.1 Pro',
+  }),
+  Object.freeze({
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash (Besonders günstig)',
+    shortLabel: 'Gemini 2.5 Flash',
+  }),
+]);
+
+export const GEMINI_THINKING_LEVELS = Object.freeze([
+  Object.freeze({ id: 'low', label: 'Niedrig' }),
+  Object.freeze({ id: 'medium', label: 'Mittel' }),
+  Object.freeze({ id: 'high', label: 'Hoch' }),
+]);
+
+const VALID_THINKING_SET = new Set(GEMINI_THINKING_LEVELS.map((l) => l.id));
+
+export function normalizeModelId(rawModel) {
+  const cleaned = String(rawModel ?? '')
+    .trim()
+    .replace(/^models\//i, '');
+  return cleaned || DEFAULT_GEMINI_MODEL;
+}
+
+export function normalizeThinkingLevel(rawLevel) {
+  const cleaned = String(rawLevel ?? '').trim().toLowerCase();
+  return VALID_THINKING_SET.has(cleaned) ? cleaned : DEFAULT_THINKING_LEVEL;
+}
+
+export function getModelShortLabel(modelId) {
+  const norm = normalizeModelId(modelId);
+  const found = GEMINI_CURATED_MODELS.find((m) => m.id === norm);
+  if (found) return found.shortLabel;
+  return norm;
+}
+
+export function getThinkingLevelLabel(level) {
+  const norm = normalizeThinkingLevel(level);
+  const found = GEMINI_THINKING_LEVELS.find((l) => l.id === norm);
+  return found ? found.label : 'Mittel';
+}
+
+/**
+ * Erzeugt die passende generationConfig inkl. thinkingConfig je nach Modellgeneration:
+ * - Gemini 3 / 3.1 / 4+: thinkingLevel ("low" | "medium" | "high")
+ * - Gemini 2.5: thinkingBudget (Flash: 0 / 2048 / 8192; Pro: 1024 / 2048 / 8192)
+ * - Andere/künftige Modelle: ohne thinkingConfig (sicher gegen HTTP 400)
+ */
+export function buildGenerationConfig(modelId, thinkingLevel = DEFAULT_THINKING_LEVEL, { maxOutputTokens } = {}) {
+  const normModel = normalizeModelId(modelId).toLowerCase();
+  const level = normalizeThinkingLevel(thinkingLevel);
+  const config = {
+    temperature: 0.1,
+  };
+
+  if (typeof maxOutputTokens === 'number' && maxOutputTokens > 0) {
+    config.maxOutputTokens = Math.round(maxOutputTokens);
+  }
+
+  if (/^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-/.test(normModel)) {
+    config.thinkingConfig = {
+      thinkingLevel: level,
+    };
+  } else if (/^gemini-2\.5-pro\b/.test(normModel)) {
+    config.thinkingConfig = {
+      thinkingBudget: level === 'low' ? 1024 : level === 'high' ? 8192 : 2048,
+    };
+  } else if (/^gemini-2\.5-flash\b/.test(normModel)) {
+    config.thinkingConfig = {
+      thinkingBudget: level === 'low' ? 0 : level === 'high' ? 8192 : 2048,
+    };
+  }
+
+  return config;
+}
+
+/**
+ * Erzeugt den österreichischen Einkaufszettel-Prompt für direkt einlesbaren Bulk-Text.
+ */
+export function buildReceiptScanPrompt({
+  existingClients = [],
+  existingShops = [],
+  activeClientName = '',
+  activeShopName = '',
+  pageCount = 1,
+} = {}) {
+  const clientHint =
+    Array.isArray(existingClients) && existingClients.length > 0
+      ? existingClients.filter(Boolean).slice(0, 20).join(', ')
+      : '';
+  const shopHint =
+    Array.isArray(existingShops) && existingShops.length > 0
+      ? existingShops.filter(Boolean).slice(0, 25).join(', ')
+      : '';
+
+  const lines = [
+    pageCount > 1
+      ? `Lies diese ${pageCount} Fotos eines österreichischen Einkaufszettels (z. B. Vorder- und Rückseite) vollständig als zusammenhängende Liste aus.`
+      : 'Lies dieses Foto eines österreichischen Einkaufszettels vollständig aus.',
+    '',
+    'Gib AUSSCHLIESSLICH die fertige Artikelliste als reinen Text zurück — KEINE Einleitung, KEINE Erklärung, KEINE Markdown-Codeblöcke (```), KEINE Aufzählungszeichen (- oder •).',
+    '',
+    'FORMATREGELN FÜR DIE EINKAUFSAPP:',
+    '1. Personen-Überschrift (NUR wenn ausdrücklich ein Personenname auf dem Zettel steht):',
+    '   @ Personenname',
+    '   (Wenn kein Personenname am Zettel steht, KEINE @-Zeile ausgeben.)',
+    '2. Geschäfts-Überschriften (wenn Geschäfte/Apotheken am Zettel genannt sind):',
+    '   # Geschäftsname',
+    '   (Nur der reine Geschäftsname, z. B. "# Billa Plus", "# Spar", "# Hofer", "# Apotheke", "# Tedi". Zusatzinfos wie "+ 3x3 Pickerl" oder "(2 Rechnungen)" weglassen. Wenn dasselbe Geschäft auf Seite 1 und Seite 2 vorkommt, unter demselben # Geschäftsname gruppieren oder sauber wiederholen.)',
+    '3. Pro Artikel GENAU EINE Zeile im Format:',
+    '   Menge Einheit Artikelname (Notiz)',
+    '   - Erlaubte Einheiten: Stk. (oder weglassen mit 2x), dag, g, kg, Pkg., l',
+    '   - Österreichische Begriffe exakt beibehalten (z. B. Paradeiser, Erdäpfel, Topfen, Schlagobers, Beinschinken, Kornspitz, Krapfen, Semmeln).',
+    '   - Mengen und Gebinde sauber trennen: z. B. "2x 500 g Tasse Runde Resi Tomaten (Aktion 2,99 €)", "300 g Radatz Beinschinken (In Bedienung, Aktion 1,79 €)", "2 Pkg. Loidl Salami Selektion (ab 2 Pkg. 2,89 €)", "10x Bio Vollkornspitz (0,75 €)".',
+    '   - WICHTIG für Bedienungstheke/Feinkost: Wenn "In Bedienung", "Bedienung" oder "Feinkost" beim Artikel steht, unbedingt "(In Bedienung)" bzw. "In Bedienung" in die Klammer-Notiz schreiben.',
+    '   - Aktionshinweise, Preise, Marken-Zusätze oder kurze Einkaufshinweise in runde Klammern (...) ans Zeilenende setzen.',
+    '   - Auch Aufgaben wie "Medikamente von e-Card abholen" oder "1x Rezept einlösen (Pflaster + Salben 2x)" jeweils als eigene Zeile unter der passenden # Apotheke aufführen.',
+    '4. DURCHGESTRICHENE Einträge auf dem Zettel STRIKT IGNORIEREN.',
+    '5. Wirklich unleserliche Wörter mit "(?)" kennzeichnen, statt etwas zu erfinden.',
+  ];
+
+  if (clientHint || shopHint || activeClientName || activeShopName) {
+    lines.push('', 'KONTEXT AUS DER APP (bevorzuge exakt diese Schreibweise, falls passend):');
+    if (clientHint) lines.push(`- Bekannte Personen: ${clientHint}`);
+    if (shopHint) lines.push(`- Bekannte Geschäfte: ${shopHint}`);
+    if (activeClientName) lines.push(`- Aktuell ausgewählte Person: ${activeClientName}`);
+    if (activeShopName && activeShopName !== 'Allgemein') {
+      lines.push(`- Aktuell ausgewähltes Geschäft: ${activeShopName}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Extrahiert den eigentlichen Antworttext aus einer Gemini generateContent-Antwort
+ * und filtert interne Thinking-Teile (part.thought === true) zuverlässig heraus.
+ */
+export function extractTextFromGeminiResponse(responseJson) {
+  const candidates = responseJson?.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    const blockReason = responseJson?.promptFeedback?.blockReason;
+    if (blockReason) {
+      throw new Error(`Anfrage wurde von Gemini blockiert (${blockReason}).`);
+    }
+    return '';
+  }
+
+  const first = candidates[0];
+  const parts = first?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+
+  const textParts = [];
+  for (const part of parts) {
+    if (!part || typeof part.text !== 'string') continue;
+    if (part.thought === true) continue;
+    textParts.push(part.text);
+  }
+  return textParts.join('').trim();
+}
+
+/**
+ * Bereinigt versehentliche Markdown-Codeblöcke oder Leerzeilen aus dem Scan-Text.
+ */
+export function cleanScannedBulkText(rawText) {
+  let text = String(rawText ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return '';
+
+  const fenceMatch = text.match(/^```(?:text|txt|markdown|md)?\s*\n([\s\S]*?)\n```$/i);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  }
+
+  const cleanedLines = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^```/.test(line)) continue;
+    cleanedLines.push(line);
+  }
+  return cleanedLines.join('\n');
+}
+
+/**
+ * Filtert die vom Gemini-Endpoint /v1beta/models zurückgegebene Modellliste
+ * auf sinnvolle multimodale/Text-Modelle für den Zettel-Scan.
+ */
+export function filterAvailableGeminiModels(modelsPayload) {
+  const rawModels = Array.isArray(modelsPayload?.models) ? modelsPayload.models : [];
+  const seen = new Set();
+  const ids = [];
+
+  for (const m of rawModels) {
+    if (!m || typeof m.name !== 'string') continue;
+    const methods = Array.isArray(m.supportedGenerationMethods)
+      ? m.supportedGenerationMethods
+      : [];
+    if (!methods.includes('generateContent')) continue;
+
+    const id = normalizeModelId(m.name);
+    const lower = id.toLowerCase();
+    if (!lower.includes('gemini')) continue;
+    if (/(?:tts|image|embedding|aqa|robotics|computer-use|customtools|-live\b|translate)/i.test(lower)) {
+      continue;
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+
+  return ids;
+}
+
+/**
+ * Vereinigt kuratierte Lieblingsmodelle mit dynamisch geladenen Kontomodellen.
+ */
+export function buildModelSelectOptions(dynamicModelIds = [], selectedModel = DEFAULT_GEMINI_MODEL) {
+  const normSelected = normalizeModelId(selectedModel);
+  const options = [];
+  const seen = new Set();
+
+  for (const curated of GEMINI_CURATED_MODELS) {
+    seen.add(curated.id);
+    options.push({ id: curated.id, label: curated.label, curated: true });
+  }
+
+  for (const rawId of dynamicModelIds || []) {
+    const id = normalizeModelId(rawId);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    options.push({ id, label: id, curated: false });
+  }
+
+  if (normSelected && !seen.has(normSelected)) {
+    options.unshift({ id: normSelected, label: `${normSelected} (benutzerdefiniert)`, curated: false });
+  }
+
+  return options;
+}
+
+/**
+ * Übersetzt HTTP-Statuscodes und Gemini-Fehlerobjekte in klare deutsche Meldungen.
+ */
+export function formatGeminiApiError(status, errorBody, fallbackMessage = '') {
+  const apiMsg = String(errorBody?.error?.message || fallbackMessage || '').trim();
+  const shortDetail = apiMsg.length > 160 ? `${apiMsg.slice(0, 157)}…` : apiMsg;
+
+  if (status === 402) {
+    return 'Kein aktives Prepaid-Guthaben in Google AI Studio (HTTP 402). Bitte Guthaben prüfen.';
+  }
+  if (status === 401 || status === 403) {
+    return shortDetail
+      ? `API-Key abgelehnt (HTTP ${status}): ${shortDetail} — Tipp: bei Website-Einschränkung https://schratjo-55.github.io/* erlauben.`
+      : `API-Key ungültig oder für diese Website gesperrt (HTTP ${status}).`;
+  }
+  if (status === 404) {
+    return 'Gewähltes Modell wurde nicht gefunden (HTTP 404). Bitte ein verfügbares Modell wählen.';
+  }
+  if (status === 429) {
+    return 'Anfragelimit erreicht (HTTP 429). Bitte kurz warten und erneut versuchen.';
+  }
+  if (status === 400) {
+    return shortDetail
+      ? `Ungültige Anfrage (HTTP 400): ${shortDetail}`
+      : 'Ungültige Anfrage an Gemini (HTTP 400).';
+  }
+  if (status >= 500) {
+    return `Google Gemini ist kurzzeitig nicht erreichbar (HTTP ${status}). Bitte gleich nochmals versuchen.`;
+  }
+  return shortDetail || `Gemini-API-Fehler (HTTP ${status || 'Netzwerk'}).`;
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Bild konnte nicht gelesen werden.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Skaliert 1 oder mehrere hochgeladene Fotos (File) oder bereits gespeicherte Blobs
+ * für die Gemini-API auf max. 1600 px JPEG und kodiert sie als Base64.
+ */
+export async function prepareImagesForGemini(filesOrBlobs) {
+  const list = Array.from(filesOrBlobs || []).filter(Boolean);
+  if (list.length === 0) {
+    throw new Error('Keine Fotos zum Auslesen ausgewählt.');
+  }
+
+  const prepared = [];
+  for (const entry of list) {
+    if (entry && entry.blob instanceof Blob && entry.alreadyScaled) {
+      const base64 = await blobToBase64(entry.blob);
+      prepared.push({
+        mimeType: entry.blob.type || 'image/jpeg',
+        base64,
+        blob: entry.blob,
+      });
+      continue;
+    }
+
+    const fileOrBlob = entry?.blob instanceof Blob ? entry.blob : entry;
+    const scaled = await preparePhotoBlob(fileOrBlob, SCAN_MAX_DIM, SCAN_JPEG_QUALITY);
+    const base64 = await blobToBase64(scaled.blob);
+    prepared.push({
+      mimeType: scaled.blob.type || 'image/jpeg',
+      base64,
+      blob: scaled.blob,
+      width: scaled.width,
+      height: scaled.height,
+    });
+  }
+  return prepared;
+}
+
+function ensureOnline() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Keine Internetverbindung – für den KI-Scan bitte kurz online gehen.');
+  }
+}
+
+async function parseErrorJsonSafe(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lädt alle verfügbaren Gemini-generateContent-Modelle des API-Keys.
+ */
+export async function fetchAvailableGeminiModels(apiKey, { signal } = {}) {
+  ensureOnline();
+  const cleanKey = String(apiKey ?? '').trim();
+  if (!cleanKey) {
+    throw new Error('Bitte zuerst einen Gemini API-Key eingeben.');
+  }
+
+  const res = await fetch(`${GEMINI_API_BASE}/models?pageSize=100`, {
+    method: 'GET',
+    headers: {
+      'x-goog-api-key': cleanKey,
+    },
+    signal,
+  });
+
+  if (!res.ok) {
+    const errJson = await parseErrorJsonSafe(res);
+    throw new Error(formatGeminiApiError(res.status, errJson));
+  }
+
+  const json = await res.json();
+  return filterAvailableGeminiModels(json);
+}
+
+/**
+ * Führt einen minimalen Live-Test („Antworte nur mit OK“) gegen das gewählte Modell aus.
+ */
+export async function testGeminiConnection({
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+  thinkingLevel = DEFAULT_THINKING_LEVEL,
+  signal,
+} = {}) {
+  ensureOnline();
+  const cleanKey = String(apiKey ?? '').trim();
+  if (!cleanKey) {
+    throw new Error('Bitte zuerst einen Gemini API-Key eingeben.');
+  }
+
+  const normModel = normalizeModelId(model);
+  const startedAt = Date.now();
+  const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(normModel)}:generateContent`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': cleanKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Antworte nur mit OK.' }],
+        },
+      ],
+      generationConfig: buildGenerationConfig(normModel, thinkingLevel, { maxOutputTokens: 64 }),
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errJson = await parseErrorJsonSafe(res);
+    throw new Error(formatGeminiApiError(res.status, errJson));
+  }
+
+  const json = await res.json();
+  const reply = extractTextFromGeminiResponse(json) || 'OK';
+  return {
+    ok: true,
+    model: normModel,
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    reply,
+  };
+}
+
+/**
+ * Liest 1 oder mehrere Einkaufszettel-Fotos über die Gemini API aus und gibt
+ * bereinigten Bulk-Import-Text zurück.
+ */
+export async function scanReceiptImages({
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+  thinkingLevel = DEFAULT_THINKING_LEVEL,
+  images,
+  context = {},
+  signal,
+  timeoutMs = SCAN_TIMEOUT_MS,
+} = {}) {
+  ensureOnline();
+  const cleanKey = String(apiKey ?? '').trim();
+  if (!cleanKey) {
+    throw new Error('Kein Gemini API-Key hinterlegt.');
+  }
+  if (!Array.isArray(images) || images.length === 0) {
+    throw new Error('Keine Fotos zum Auslesen vorhanden.');
+  }
+
+  const normModel = normalizeModelId(model);
+  const prompt = buildReceiptScanPrompt({
+    ...context,
+    pageCount: images.length,
+  });
+
+  const parts = [{ text: prompt }];
+  for (const img of images) {
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType || 'image/jpeg',
+        data: img.base64,
+      },
+    });
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      throw new DOMException('Abgebrochen', 'AbortError');
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(normModel)}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts,
+          },
+        ],
+        generationConfig: buildGenerationConfig(normModel, thinkingLevel),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errJson = await parseErrorJsonSafe(res);
+      throw new Error(formatGeminiApiError(res.status, errJson));
+    }
+
+    const json = await res.json();
+    const rawText = extractTextFromGeminiResponse(json);
+    const text = cleanScannedBulkText(rawText);
+    if (!text) {
+      throw new Error('Auf dem Foto wurden keine lesbaren Einkaufsartikel erkannt.');
+    }
+
+    return {
+      text,
+      model: normModel,
+      usageMetadata: json?.usageMetadata || null,
+    };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      if (timedOut) {
+        throw new Error('Zeitüberschreitung beim KI-Scan. Bitte erneut versuchen.');
+      }
+      const abortErr = new Error('KI-Scan abgebrochen.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}

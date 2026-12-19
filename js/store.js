@@ -979,6 +979,38 @@ export function onPersistError(listener) {
   persistErrorListeners.add(listener);
   return () => persistErrorListeners.delete(listener);
 }
+export const DEFAULT_AI_SECRETS = Object.freeze({
+  geminiApiKey: '',
+  geminiModel: 'gemini-4-neon',
+  geminiThinkingLevel: 'medium',
+});
+
+const VALID_AI_THINKING_LEVELS = new Set(['low', 'medium', 'high']);
+
+export function normalizeAiSecrets(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const apiKey = typeof src.geminiApiKey === 'string' ? src.geminiApiKey.trim() : '';
+  const model =
+    typeof src.geminiModel === 'string' && src.geminiModel.trim()
+      ? src.geminiModel.trim().replace(/^models\//i, '')
+      : DEFAULT_AI_SECRETS.geminiModel;
+  const levelRaw =
+    typeof src.geminiThinkingLevel === 'string'
+      ? src.geminiThinkingLevel.trim().toLowerCase()
+      : '';
+  const thinkingLevel = VALID_AI_THINKING_LEVELS.has(levelRaw)
+    ? levelRaw
+    : DEFAULT_AI_SECRETS.geminiThinkingLevel;
+
+  return {
+    geminiApiKey: apiKey,
+    geminiModel: model,
+    geminiThinkingLevel: thinkingLevel,
+  };
+}
+
+let aiSecrets = { ...DEFAULT_AI_SECRETS };
+
 let storageInfo = {
   supported: false,
   persisted: false,
@@ -1920,6 +1952,30 @@ export function getStorageInfo() {
   return { ...storageInfo };
 }
 
+export function getAiSecrets() {
+  return { ...aiSecrets };
+}
+
+export function hasGeminiApiKey() {
+  return Boolean(aiSecrets.geminiApiKey && aiSecrets.geminiApiKey.trim().length > 0);
+}
+
+export async function saveAiSecrets(partial) {
+  const next = normalizeAiSecrets({ ...aiSecrets, ...(partial || {}) });
+  aiSecrets = next;
+  if (db) {
+    const snapshot = { ...next };
+    const op = writeQueue.then(() => idbPut(STORE_APP_STATE, KEY_SECRETS, snapshot));
+    writeQueue = op.catch((err) => {
+      console.error('Fehler beim Speichern der KI-Zugangsdaten in IndexedDB:', err);
+      notifyPersistError(err);
+    });
+    await op;
+  }
+  notify();
+  return { ...aiSecrets };
+}
+
 export async function init() {
   db = await openDatabase();
   const saved = await idbGet(STORE_APP_STATE, KEY_ROOT);
@@ -1932,6 +1988,14 @@ export async function init() {
   } else {
     state = createDefaultState({ seedBaseCatalog: true });
     await idbPut(STORE_APP_STATE, KEY_ROOT, cloneDeep(state));
+  }
+
+  try {
+    const savedSecrets = await idbGet(STORE_APP_STATE, KEY_SECRETS);
+    aiSecrets = normalizeAiSecrets(savedSecrets);
+  } catch (err) {
+    console.warn('Lokale KI-Zugangsdaten konnten nicht geladen werden:', err);
+    aiSecrets = { ...DEFAULT_AI_SECRETS };
   }
 
   if (typeof navigator !== 'undefined' && navigator.storage) {
