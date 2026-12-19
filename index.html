@@ -17,24 +17,60 @@
 <body>
   <div class="app-shell">
     <header class="app-header">
-      <span id="header-simple-title" class="header-simple-title" hidden>Einkaufsliste</span>
+      <div class="header-switchers">
+        <span id="header-simple-title" class="header-simple-title" hidden>Einkaufsliste</span>
 
-      <button
-        type="button"
-        id="client-switcher-btn"
-        class="client-switcher"
-        aria-haspopup="dialog"
-        aria-label="Person wechseln"
-      >
-        <span id="header-client-dot" class="client-dot" aria-hidden="true"></span>
-        <span id="header-client-name" class="client-switcher-name">Privat</span>
-        <span id="header-other-open-badge" class="client-switcher-badge" hidden></span>
-        <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
+        <button
+          type="button"
+          id="client-switcher-btn"
+          class="client-switcher"
+          aria-haspopup="dialog"
+          aria-label="Person wechseln"
+        >
+          <span id="header-client-dot" class="client-dot" aria-hidden="true"></span>
+          <span id="header-client-name" class="client-switcher-name">Privat</span>
+          <span id="header-other-open-badge" class="client-switcher-badge" hidden></span>
+          <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="shop-switcher-btn"
+          class="client-switcher shop-switcher"
+          aria-haspopup="dialog"
+          aria-label="Geschäft wechseln"
+        >
+          <span id="header-shop-name" class="client-switcher-name">Allgemein</span>
+          <span id="header-shop-count" class="shop-switcher-count" hidden>0</span>
+          <span id="header-other-shops-dot" class="shop-switcher-other-dot" hidden aria-hidden="true"></span>
+          <svg class="icon icon-sm chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
 
       <div class="header-actions">
+        <button
+          type="button"
+          id="view-toggle-btn"
+          class="icon-btn view-toggle-btn"
+          aria-label="Zur Auswahlliste wechseln"
+          title="Auswahlliste"
+        >
+          <svg id="view-icon-catalog" class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+          </svg>
+          <svg id="view-icon-list" class="icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+          <span id="badge-list" class="header-view-badge" hidden>0</span>
+        </button>
+
         <button
           type="button"
           id="menu-btn"
@@ -51,7 +87,6 @@
       </div>
     </header>
 
-    <div id="shop-bar" class="shop-bar" role="region" aria-label="Geschäfte"></div>
     <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden></div>
 
     <main id="main-content" class="app-main" tabindex="-1"></main>
@@ -130,41 +165,6 @@
           <span id="badge-photos" class="camera-badge" hidden>0</span>
         </button>
       </form>
-
-      <nav id="bottom-tabs" class="bottom-tabs is-two-tabs" aria-label="Hauptnavigation">
-        <button
-          type="button"
-          id="tab-list"
-          class="tab-btn is-active"
-          data-tab="list"
-          aria-current="page"
-        >
-          <span class="tab-icon-wrap">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-            </svg>
-            <span id="badge-list" class="tab-badge" hidden>0</span>
-          </span>
-          <span class="tab-label">Einkaufsliste</span>
-        </button>
-
-        <button
-          type="button"
-          id="tab-catalog"
-          class="tab-btn"
-          data-tab="catalog"
-        >
-          <span class="tab-icon-wrap">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-              <rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-              <rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-              <rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
-            </svg>
-          </span>
-          <span class="tab-label">Auswahlliste</span>
-        </button>
-      </nav>
     </div>
 
     <div id="sheet-root" class="sheet-backdrop" hidden></div>

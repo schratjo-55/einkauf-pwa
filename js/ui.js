@@ -20,6 +20,7 @@ import {
   analyzeBulkImport,
   applyDraftToCatalogSuggestion,
   buildClientSwitcherData,
+  buildShopSwitcherData,
   canDecreaseQty,
   computeClientBadgeCount,
   computeShopBadgeCount,
@@ -636,8 +637,15 @@ export function createUI(actions) {
     headerClientDot: document.getElementById('header-client-dot'),
     headerClientName: document.getElementById('header-client-name'),
     headerOtherOpenBadge: document.getElementById('header-other-open-badge'),
+    shopSwitcherBtn: document.getElementById('shop-switcher-btn'),
+    headerShopName: document.getElementById('header-shop-name'),
+    headerShopCount: document.getElementById('header-shop-count'),
+    headerOtherShopsDot: document.getElementById('header-other-shops-dot'),
+    viewToggleBtn: document.getElementById('view-toggle-btn'),
+    viewIconCatalog: document.getElementById('view-icon-catalog'),
+    viewIconList: document.getElementById('view-icon-list'),
+    badgeList: document.getElementById('badge-list'),
     menuBtn: document.getElementById('menu-btn'),
-    shopBar: document.getElementById('shop-bar'),
     updateBanner: document.getElementById('update-banner'),
     mainContent: document.getElementById('main-content'),
     snackbar: document.getElementById('snackbar'),
@@ -651,16 +659,11 @@ export function createUI(actions) {
     bulkImportBtn: document.getElementById('bulk-import-btn'),
     cameraBtn: document.getElementById('camera-btn'),
     badgePhotos: document.getElementById('badge-photos'),
-    bottomTabs: document.getElementById('bottom-tabs'),
-    tabList: document.getElementById('tab-list'),
-    tabCatalog: document.getElementById('tab-catalog'),
-    badgeList: document.getElementById('badge-list'),
     sheetRoot: document.getElementById('sheet-root'),
   };
 
   let snackbarTimer = null;
   let chipStripScrollLeft = 0;
-  let shopBarScrollLeft = 0;
   let completeArmedKey = null;
   let completeArmTimer = null;
   let lastRenderedState = null;
@@ -677,12 +680,11 @@ export function createUI(actions) {
   // --- Persistente Event-Listener ---
 
   dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientSwitcher());
+  dom.shopSwitcherBtn?.addEventListener('click', () => actions.onOpenShopSwitcher());
+  dom.viewToggleBtn?.addEventListener('click', () => actions.onToggleViewTab());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
-
-  dom.tabList.addEventListener('click', () => actions.onSwitchTab('list'));
-  dom.tabCatalog.addEventListener('click', () => actions.onSwitchTab('catalog'));
 
   dom.searchInput.addEventListener('input', (e) => {
     actions.onSearchInput(e.target.value);
@@ -1289,102 +1291,10 @@ export function createUI(actions) {
     });
   }
 
-  // --- Rendering: Header, Geschäfts-Leiste & Chrome ---
-
-  function renderShopBar(state, viewState = {}) {
-    const activeClient =
-      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
-    if (!activeClient) return;
-
-    const activeShop = getActiveShop(activeClient.id);
-    const activeTab = viewState.activeTab || 'list';
-    const rawShops = activeClient.shops || [];
-    const badgeCountByShopId = {};
-    for (const shop of rawShops) {
-      badgeCountByShopId[shop.id] = computeShopBadgeCount(
-        state,
-        activeClient.id,
-        shop.id,
-        viewState.photoCountsByKey
-      );
-    }
-    const orderedShops = getOrderedShopsForBar(
-      rawShops,
-      badgeCountByShopId,
-      activeTab,
-      viewState.frozenShopOrder
-    );
-
-    const strip = el('div', 'shop-strip');
-    strip.setAttribute('role', 'tablist');
-    strip.setAttribute('aria-label', 'Geschäfte auswählen');
-    strip.addEventListener('scroll', () => {
-      shopBarScrollLeft = strip.scrollLeft;
-    });
-
-    let activeChipBtn = null;
-    for (const shop of orderedShops) {
-      const isActive = shop.id === activeShop.id;
-      const badgeCount = badgeCountByShopId[shop.id] || 0;
-      const btn = el('button', 'shop-chip');
-      btn.type = 'button';
-      btn.dataset.shopId = shop.id;
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(isActive));
-      if (isActive) {
-        btn.classList.add('is-active');
-        activeChipBtn = btn;
-      }
-
-      btn.appendChild(el('span', '', shop.name));
-      if (badgeCount > 0) {
-        btn.appendChild(el('span', 'shop-chip-count', String(badgeCount)));
-      }
-      btn.addEventListener('click', () => actions.onSelectShop(shop.id));
-      strip.appendChild(btn);
-    }
-
-    // Manuelles Long-Press-Drag für Geschäfts-Chips nur in der Auswahlliste (nicht im auto-sortierten Listen-Tab)
-    if (activeTab !== 'list' && orderedShops.length > 1) {
-      attachHorizontalLongPressDrag(strip, {
-        itemSelector: '.shop-chip[data-shop-id]',
-        idAttr: 'data-shop-id',
-        onReorder: (orderedShopIds) =>
-          actions.onReorderShops(activeClient.id, orderedShopIds),
-      });
-    }
-
-    const addBtn = el('button', 'shop-add-btn');
-    addBtn.type = 'button';
-    addBtn.setAttribute('aria-label', 'Geschäfte anlegen oder verwalten');
-    addBtn.setAttribute('title', 'Geschäfte verwalten');
-    addBtn.appendChild(ICONS.plus());
-    addBtn.addEventListener('click', () => actions.onOpenShopsSheet());
-
-    dom.shopBar.replaceChildren(strip, addBtn);
-    strip.scrollLeft = shopBarScrollLeft;
-
-    // Aktiven Chip rein horizontal im sichtbaren Bereich halten (ohne Fokus-Verlust & ohne äußeres Scrollen)
-    if (activeChipBtn) {
-      const stripRect = strip.getBoundingClientRect();
-      const chipRect = activeChipBtn.getBoundingClientRect();
-      if (stripRect.width > 0 && chipRect.width > 0) {
-        const pad = 8;
-        if (chipRect.left < stripRect.left + pad) {
-          strip.scrollLeft = Math.max(
-            0,
-            strip.scrollLeft - (stripRect.left + pad - chipRect.left)
-          );
-        } else if (chipRect.right > stripRect.right - pad) {
-          strip.scrollLeft += chipRect.right - (stripRect.right - pad);
-        }
-        shopBarScrollLeft = strip.scrollLeft;
-      }
-    }
-  }
+  // --- Rendering: Header & Chrome (kompakte 1-Zeilen-Kopfzeile, v30) ---
 
   function syncSearchControls(viewState) {
-    const isList = viewState.activeTab === 'list';
+    const isList = viewState.activeTab !== 'catalog';
     if (dom.searchInput.value !== viewState.searchQuery) {
       dom.searchInput.value = viewState.searchQuery;
     }
@@ -1402,7 +1312,7 @@ export function createUI(actions) {
     }
 
     const complexity = getUiComplexityState(state);
-    const { isSimpleMode } = complexity;
+    const { isSimpleMode, hasMultiplePersons } = complexity;
 
     const activeShop = getActiveShop(state.activeClientId);
     const listBadgeCount = computeShopBadgeCount(
@@ -1417,8 +1327,8 @@ export function createUI(actions) {
       activeShop.id
     );
 
-    dom.badgeList.textContent = String(listBadgeCount);
-    dom.badgeList.hidden = listBadgeCount === 0;
+    const isCatalog = viewState.activeTab === 'catalog';
+    const isList = !isCatalog;
 
     dom.badgePhotos.textContent = String(photoCount);
     dom.badgePhotos.hidden = photoCount === 0;
@@ -1430,25 +1340,23 @@ export function createUI(actions) {
         : 'Foto-Zettel aufnehmen oder auswählen'
     );
 
-    const isCatalog = viewState.activeTab === 'catalog';
-    const isList = !isCatalog;
-
-    dom.appShell?.classList.remove('is-home-tab');
-
+    // Header-Switchers (Person + Geschäft rechts daneben)
     if (isSimpleMode) {
       if (dom.headerSimpleTitle) {
         dom.headerSimpleTitle.hidden = false;
         dom.headerSimpleTitle.textContent = isCatalog ? 'Auswahlliste' : 'Einkaufsliste';
       }
       dom.clientSwitcherBtn.hidden = true;
+      if (dom.shopSwitcherBtn) dom.shopSwitcherBtn.hidden = true;
       if (dom.headerOtherOpenBadge) dom.headerOtherOpenBadge.hidden = true;
     } else {
       if (dom.headerSimpleTitle) dom.headerSimpleTitle.hidden = true;
-      dom.clientSwitcherBtn.hidden = false;
-      if (dom.headerOtherOpenBadge) {
+      dom.clientSwitcherBtn.hidden = !hasMultiplePersons;
+
+      if (hasMultiplePersons && dom.headerOtherOpenBadge) {
         const switcherData = buildClientSwitcherData(state, viewState.photoCountsByKey);
         const otherOpen = switcherData.otherOpenClientsCount;
-        if (complexity.hasMultiplePersons && otherOpen > 0) {
+        if (otherOpen > 0) {
           dom.headerOtherOpenBadge.hidden = false;
           dom.headerOtherOpenBadge.textContent = `+${otherOpen}`;
           dom.headerOtherOpenBadge.title =
@@ -1458,10 +1366,56 @@ export function createUI(actions) {
         } else {
           dom.headerOtherOpenBadge.hidden = true;
         }
+      } else if (dom.headerOtherOpenBadge) {
+        dom.headerOtherOpenBadge.hidden = true;
+      }
+
+      if (dom.shopSwitcherBtn) {
+        dom.shopSwitcherBtn.hidden = false;
+        const shopData = buildShopSwitcherData(
+          state,
+          state.activeClientId,
+          viewState.photoCountsByKey
+        );
+        if (dom.headerShopName) {
+          dom.headerShopName.textContent = activeShop?.name || 'Allgemein';
+        }
+        if (dom.headerShopCount) {
+          dom.headerShopCount.textContent = String(listBadgeCount);
+          dom.headerShopCount.hidden = listBadgeCount === 0;
+        }
+        if (dom.headerOtherShopsDot) {
+          dom.headerOtherShopsDot.hidden = shopData.otherOpenShopsCount === 0;
+        }
+        dom.shopSwitcherBtn.classList.toggle('has-open', listBadgeCount > 0);
+        dom.shopSwitcherBtn.setAttribute(
+          'aria-label',
+          shopData.otherOpenShopsCount > 0
+            ? `Geschäft wechseln (${activeShop?.name || 'Allgemein'}, noch ${shopData.otherOpenShopsCount} weitere offen)`
+            : `Geschäft wechseln (${activeShop?.name || 'Allgemein'})`
+        );
       }
     }
 
-    dom.shopBar.hidden = isSimpleMode;
+    // Ansichts-Umschalter direkt vor dem ⋮-Menü (Einkaufsliste ↔ Auswahlliste)
+    if (dom.viewToggleBtn) {
+      dom.viewToggleBtn.classList.toggle('is-catalog-active', isCatalog);
+      dom.viewToggleBtn.setAttribute(
+        'aria-label',
+        isCatalog ? 'Zur Einkaufsliste wechseln' : 'Zur Auswahlliste wechseln'
+      );
+      dom.viewToggleBtn.setAttribute(
+        'title',
+        isCatalog ? 'Zur Einkaufsliste' : 'Zur Auswahlliste'
+      );
+      if (dom.viewIconCatalog) dom.viewIconCatalog.hidden = isCatalog;
+      if (dom.viewIconList) dom.viewIconList.hidden = !isCatalog;
+      if (dom.badgeList) {
+        dom.badgeList.textContent = String(listBadgeCount);
+        dom.badgeList.hidden = !(isCatalog && listBadgeCount > 0);
+      }
+    }
+
     dom.quickInputForm.hidden = false;
     if (dom.bulkImportBtn) {
       dom.bulkImportBtn.hidden = false;
@@ -1469,22 +1423,6 @@ export function createUI(actions) {
 
     if (dom.inputIconAdd) dom.inputIconAdd.hidden = !isList;
     if (dom.inputIconSearch) dom.inputIconSearch.hidden = isList;
-
-    dom.bottomTabs?.classList.add('is-two-tabs');
-
-    const tabs = [
-      [dom.tabList, isList],
-      [dom.tabCatalog, isCatalog],
-    ];
-    for (const [btn, active] of tabs) {
-      if (!btn) continue;
-      btn.classList.toggle('is-active', active);
-      if (active) {
-        btn.setAttribute('aria-current', 'page');
-      } else {
-        btn.removeAttribute('aria-current');
-      }
-    }
 
     dom.searchInput.placeholder = isList
       ? 'Artikel hinzufügen…'
@@ -3295,6 +3233,111 @@ export function createUI(actions) {
       manageBtn.type = 'button';
       manageBtn.addEventListener('click', () => {
         actions.onOpenClientsSheet();
+      });
+
+      body.append(wrap, el('div', 'divider'), manageBtn);
+      renderSwitcher(state, viewState);
+      onRefresh((nextState, nextViewState) => renderSwitcher(nextState, nextViewState));
+    });
+  }
+
+  // --- Bottom-Sheet: Smarter Geschäfts-Umschalter (Offene zuerst, v30) ---
+
+  function openShopSwitcherSheet(state, viewState = {}) {
+    const activeClient =
+      state.clients.find((c) => c.id === state.activeClientId) || state.clients[0];
+    const title = activeClient ? `Geschäft · ${activeClient.name}` : 'Geschäft wechseln';
+
+    openSheet(title, (body, close, _onClose, onRefresh) => {
+      const wrap = el('div', 'switcher-list');
+
+      function renderSwitcher(curState, curViewState = {}) {
+        const data = buildShopSwitcherData(
+          curState,
+          curState.activeClientId,
+          curViewState.photoCountsByKey
+        );
+        wrap.replaceChildren();
+
+        const hasOpenGroup = data.openShops.length > 0;
+        const hasEmptyGroup = data.emptyShops.length > 0;
+        const showHeaders = hasOpenGroup && hasEmptyGroup;
+
+        function buildShopCard(entry) {
+          const cardClasses = ['switcher-client-card'];
+          if (entry.isActive) cardClasses.push('is-active');
+          if (entry.hasOpen) {
+            cardClasses.push('has-open');
+          } else {
+            cardClasses.push('is-empty');
+          }
+
+          const card = el('div', cardClasses.join(' '));
+          const mainBtn = el('button', 'switcher-client-main');
+          mainBtn.type = 'button';
+
+          const left = el('span', 'switcher-client-left');
+          left.appendChild(el('span', 'switcher-client-name', entry.shop.name));
+          if (entry.isActive) {
+            left.appendChild(el('span', 'switcher-active-pill', 'Aktiv'));
+          }
+
+          const right = el('span', 'switcher-client-right');
+          if (entry.hasOpen) {
+            if (entry.photoCount > 0) {
+              const pInd = el('span', 'switcher-photo-ind');
+              pInd.setAttribute(
+                'title',
+                entry.photoCount === 1
+                  ? '1 Foto-Zettel'
+                  : `${entry.photoCount} Foto-Zettel`
+              );
+              pInd.appendChild(ICONS.camera());
+              right.appendChild(pInd);
+            }
+            right.appendChild(
+              el('span', 'switcher-open-badge', String(entry.badgeCount))
+            );
+          } else {
+            right.appendChild(el('span', 'switcher-done-label', 'Leer'));
+          }
+
+          mainBtn.append(left, right);
+          mainBtn.addEventListener('click', () => {
+            actions.onSelectShop(entry.shop.id);
+            close();
+          });
+          card.appendChild(mainBtn);
+          return card;
+        }
+
+        if (hasOpenGroup) {
+          if (showHeaders) {
+            wrap.appendChild(el('div', 'switcher-section-label has-open', 'Offene Geschäfte'));
+          }
+          for (const entry of data.openShops) {
+            wrap.appendChild(buildShopCard(entry));
+          }
+        }
+
+        if (hasEmptyGroup) {
+          if (showHeaders) {
+            wrap.appendChild(el('div', 'switcher-section-label', 'Weitere Geschäfte'));
+          }
+          for (const entry of data.emptyShops) {
+            wrap.appendChild(buildShopCard(entry));
+          }
+        }
+      }
+
+      const manageBtn = el(
+        'button',
+        'btn btn-secondary btn-block switcher-manage-btn',
+        'Geschäfte verwalten …'
+      );
+      manageBtn.type = 'button';
+      manageBtn.addEventListener('click', () => {
+        actions.onOpenShopsSheet();
       });
 
       body.append(wrap, el('div', 'divider'), manageBtn);
@@ -5214,8 +5257,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v29`
-          : `Speicher: ${persistLabel} · v29`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v30`
+          : `Speicher: ${persistLabel} · v30`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -5226,10 +5269,6 @@ export function createUI(actions) {
     lastRenderedState = state;
     lastRenderedViewState = viewState;
     renderChrome(state, viewState);
-    const { isSimpleMode } = getUiComplexityState(state);
-    if (!isSimpleMode) {
-      renderShopBar(state, viewState);
-    }
     renderSuggestions(state, viewState);
     if (viewState.activeTab === 'catalog') {
       renderCatalogView(state, viewState);
@@ -5266,6 +5305,7 @@ export function createUI(actions) {
     closeSheet,
     isSheetOpen: () => !dom.sheetRoot.hidden,
     openClientSwitcherSheet,
+    openShopSwitcherSheet,
     openClientsSheet,
     openShopsSheet,
     openCategoriesSheet,

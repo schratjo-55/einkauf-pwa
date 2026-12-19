@@ -124,12 +124,20 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-height: 56px;
-  padding: 8px 12px;
+  padding: 8px 10px;
   background-color: var(--bg-base);
   border-bottom: 1px solid var(--border-subtle);
   z-index: 15;
+}
+
+.header-switchers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .header-simple-title {
@@ -146,11 +154,12 @@ select:focus-visible {
 .client-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  min-height: 44px;
+  gap: 6px;
+  min-height: 40px;
   min-width: 0;
+  flex: 0 1 auto;
   max-width: 100%;
-  padding: 6px 12px 6px 11px;
+  padding: 5px 8px 5px 10px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
@@ -163,8 +172,8 @@ select:focus-visible {
 }
 
 .client-dot {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   flex-shrink: 0;
   background-color: var(--accent-primary);
@@ -176,7 +185,7 @@ select:focus-visible {
 }
 
 .client-switcher-name {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -188,27 +197,56 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 5px;
   border-radius: var(--radius-pill);
   background-color: var(--accent-primary-tint);
   border: 1px solid rgba(52, 211, 153, 0.42);
   color: var(--accent-primary);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
+.shop-switcher {
+  padding-left: 11px;
+  gap: 5px;
+}
+
+.shop-switcher.has-open {
+  border-color: rgba(52, 211, 153, 0.32);
+}
+
+.shop-switcher-count {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-primary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.shop-switcher-other-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--accent-primary);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
 .chevron-icon {
   color: var(--text-secondary);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
@@ -220,7 +258,51 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.header-actions .icon-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+}
+
+.header-actions .icon-btn::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+}
+
+.view-toggle-btn {
+  position: relative;
+  border: 1px solid transparent;
+}
+
+.view-toggle-btn.is-catalog-active {
+  background-color: var(--accent-primary-tint);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: var(--accent-primary);
+}
+
+.header-view-badge {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-primary);
+  color: #0b1410;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--bg-base);
+  pointer-events: none;
 }
 
 .icon-btn:hover,
@@ -1578,15 +1660,11 @@ select:focus-visible {
 
 /* --- Snackbar --- */
 
-.app-shell.is-home-tab .snackbar {
-  bottom: 68px;
-}
-
 .snackbar {
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 126px;
+  bottom: 72px;
   z-index: 35;
   display: flex;
   align-items: center;
@@ -3857,7 +3935,7 @@ select:focus-visible {
     top: var(--app-offset-top, 0px);
   }
 
-  .bottom-tabs {
+  .thumb-zone {
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 

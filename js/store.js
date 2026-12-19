@@ -1350,6 +1350,79 @@ export function buildClientSwitcherData(appState = state, photoCountsByKey) {
 }
 
 /**
+ * View-Model für den smarten Geschäfts-Umschalter im Header (v30):
+ * - Offene Geschäfte (Artikel + Foto-Zettel > 0) stehen immer oben (absteigend nach Offen-Anzahl,
+ *   stabiler manueller Tie-Breaker).
+ * - Leere Geschäfte folgen in ihrer gewohnten manuellen Reihenfolge darunter.
+ */
+export function buildShopSwitcherData(
+  appState = state,
+  clientId = appState?.activeClientId,
+  photoCountsByKey
+) {
+  const client =
+    (appState?.clients || []).find((c) => c.id === clientId) || appState?.clients?.[0];
+  if (!client) {
+    return {
+      client: null,
+      openShops: [],
+      emptyShops: [],
+      orderedShops: [],
+      otherOpenShopsCount: 0,
+    };
+  }
+
+  const rawShops = Array.isArray(client.shops) ? client.shops : [];
+  const activeShopId = client.activeShopId || rawShops[0]?.id || DEFAULT_SHOP_ID;
+  const list = Array.isArray(appState.shoppingLists?.[client.id])
+    ? appState.shoppingLists[client.id]
+    : [];
+
+  const openByShop = {};
+  for (const item of list) {
+    if (item && item.status === 'open') {
+      const sid = item.shopId || DEFAULT_SHOP_ID;
+      openByShop[sid] = (openByShop[sid] || 0) + 1;
+    }
+  }
+
+  const badgeCountByShopId = {};
+  const photoByShop = {};
+  for (const shop of rawShops) {
+    const openCount = openByShop[shop.id] || 0;
+    const photoCount = getPhotoCountFromMap(photoCountsByKey, client.id, shop.id);
+    photoByShop[shop.id] = photoCount;
+    badgeCountByShopId[shop.id] = openCount + photoCount;
+  }
+
+  const ordered = getOrderedShopsForBar(rawShops, badgeCountByShopId, 'list').map((shop) => {
+    const openCount = openByShop[shop.id] || 0;
+    const photoCount = photoByShop[shop.id] || 0;
+    const badgeCount = openCount + photoCount;
+    return {
+      shop,
+      isActive: shop.id === activeShopId,
+      openCount,
+      photoCount,
+      badgeCount,
+      hasOpen: badgeCount > 0,
+    };
+  });
+
+  const openShops = ordered.filter((entry) => entry.hasOpen);
+  const emptyShops = ordered.filter((entry) => !entry.hasOpen);
+  const otherOpenShopsCount = openShops.filter((entry) => !entry.isActive).length;
+
+  return {
+    client,
+    openShops,
+    emptyShops,
+    orderedShops: ordered,
+    otherOpenShopsCount,
+  };
+}
+
+/**
  * Sortiert Klienten alphabetisch nach deutschem Standard (ohne Mutation des Original-Arrays).
  */
 export function getAlphabeticalClients(clients) {

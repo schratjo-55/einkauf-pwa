@@ -139,6 +139,10 @@ const actions = {
     renderApp();
   },
 
+  onToggleViewTab() {
+    actions.onSwitchTab(viewState.activeTab === 'catalog' ? 'list' : 'catalog');
+  },
+
   onSearchInput(value) {
     viewState.searchQuery = value;
     viewState.suggestionsOpen = viewState.activeTab === 'list' && value.trim().length > 0;
@@ -513,6 +517,10 @@ const actions = {
 
   onOpenClientSwitcher() {
     ui.openClientSwitcherSheet(store.getState(), viewState);
+  },
+
+  onOpenShopSwitcher() {
+    ui.openShopSwitcherSheet(store.getState(), viewState);
   },
 
   onOpenClientsSheet() {
