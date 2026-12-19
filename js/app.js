@@ -1031,7 +1031,7 @@ const actions = {
         }
       }
     }
-    return scanReceiptImages({
+    const scanRes = await scanReceiptImages({
       apiKey: aiCfg.geminiApiKey,
       model: aiCfg.geminiModel,
       thinkingLevel: aiCfg.geminiThinkingLevel,
@@ -1044,6 +1044,31 @@ const actions = {
       },
       signal,
     });
+    return {
+      ...scanRes,
+      preparedImages,
+    };
+  },
+
+  onStartAiPhotoCapture({ keepPhotos = false } = {}) {
+    if (!store.hasGeminiApiKey()) {
+      ui.showSnackbar('Bitte zuerst deinen Gemini API-Key hinterlegen.', {
+        durationMs: 3200,
+      });
+      ui.openAiSettingsSheet();
+      return;
+    }
+    actions.onTriggerAiScanPicker((files) => {
+      if (!files || files.length === 0) return;
+      ui.openBulkImportSheet(store.getState(), viewState, {
+        autoScanFiles: files,
+        keepScannedPhotos: keepPhotos,
+      });
+    });
+  },
+
+  onTriggerOfflinePhotoPicker() {
+    triggerPhotoPicker();
   },
 
   onPurgeUnusedCatalogItems() {
@@ -1165,7 +1190,7 @@ const actions = {
     }
   },
 
-  onRunBulkImport(rawText, target) {
+  async onRunBulkImport(rawText, target, extraOptions = {}) {
     const res = store.importBulkEntries(rawText, target);
     const createdClientCount = Array.isArray(res?.createdClients)
       ? res.createdClients.length
@@ -1176,6 +1201,36 @@ const actions = {
       });
       return;
     }
+
+    // Optional: Ausgelesene Originalfoto(s) direkt beim Ziel-Klienten & Ziel-Geschäft mit speichern (v34)
+    const savedPhotoIds = [];
+    if (
+      extraOptions?.keepPhotos &&
+      Array.isArray(extraOptions.scannedPhotos) &&
+      extraOptions.scannedPhotos.length > 0
+    ) {
+      const targetClientId = store.getState()?.activeClientId;
+      const targetShopId = store.getActiveShop(targetClientId)?.id || store.DEFAULT_SHOP_ID;
+      for (const img of extraOptions.scannedPhotos) {
+        if (!img?.blob) continue;
+        try {
+          const rec = await store.saveScanPhoto({
+            clientId: targetClientId,
+            shopId: targetShopId,
+            blob: img.blob,
+            width: img.width || 1600,
+            height: img.height || 1600,
+          });
+          if (rec?.id) savedPhotoIds.push(rec.id);
+        } catch (err) {
+          console.warn('Gescanntes Foto konnte nicht gespeichert werden:', err);
+        }
+      }
+      if (savedPhotoIds.length > 0) {
+        await syncPhotoCounts();
+      }
+    }
+
     syncCatalogScopeFallback();
     refreshFrozenShopOrder();
     renderApp();
@@ -1212,6 +1267,11 @@ const actions = {
             : `${res.createdShops.length} neue Geschäfte`
         );
       }
+      if (savedPhotoIds.length > 0) {
+        extraParts.push(
+          savedPhotoIds.length === 1 ? '1 Foto gemerkt' : `${savedPhotoIds.length} Fotos gemerkt`
+        );
+      }
       if (res.skippedCount > 0) {
         extraParts.push(`${res.skippedCount} übersprungen`);
       }
@@ -1222,13 +1282,19 @@ const actions = {
     ui.showSnackbar(message, {
       undoLabel: 'Rückgängig',
       durationMs: 4500,
-      onUndo: () => {
+      onUndo: async () => {
         if (res.snapshot) {
           store.restoreCatalogSnapshot(res.snapshot);
-          syncCatalogScopeFallback();
-          refreshFrozenShopOrder();
-          renderApp();
         }
+        if (savedPhotoIds.length > 0) {
+          for (const pid of savedPhotoIds) {
+            await store.deleteScanPhoto(pid).catch(() => {});
+          }
+          await syncPhotoCounts();
+        }
+        syncCatalogScopeFallback();
+        refreshFrozenShopOrder();
+        renderApp();
       },
     });
   },
@@ -1400,13 +1466,13 @@ const actions = {
     }
   },
 
-  // Erweiterbarer Kamera-/Foto-Einstieg (M4 dockt hier optional „Mit KI auslesen“ an)
+  // Kombinierter Kamera-Einstieg (v34): bei vorhandenen Fotos direkt Viewer, sonst Aktions-Sheet
   onCameraClick() {
     const count = store.getPhotoCountForShop();
     if (count > 0) {
       actions.onOpenPhotoViewer();
     } else {
-      triggerPhotoPicker();
+      ui.openCaptureMenuSheet();
     }
   },
 

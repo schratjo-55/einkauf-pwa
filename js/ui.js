@@ -704,7 +704,6 @@ export function createUI(actions) {
     voiceIconStop: document.getElementById('voice-icon-stop'),
     searchClearBtn: document.getElementById('search-clear-btn'),
     quickAddBtn: document.getElementById('quick-add-btn'),
-    bulkImportBtn: document.getElementById('bulk-import-btn'),
     cameraBtn: document.getElementById('camera-btn'),
     badgePhotos: document.getElementById('badge-photos'),
     sheetRoot: document.getElementById('sheet-root'),
@@ -731,7 +730,6 @@ export function createUI(actions) {
   dom.shopSwitcherBtn?.addEventListener('click', () => actions.onOpenShopSwitcher());
   dom.viewToggleBtn?.addEventListener('click', () => actions.onToggleViewTab());
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
-  dom.bulkImportBtn?.addEventListener('click', () => actions.onOpenBulkImportSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
   dom.voiceInputBtn?.addEventListener('click', () => actions.onVoiceInputClick?.());
 
@@ -1504,9 +1502,6 @@ export function createUI(actions) {
     }
 
     dom.quickInputForm.hidden = false;
-    if (dom.bulkImportBtn) {
-      dom.bulkImportBtn.hidden = false;
-    }
 
     if (dom.inputIconAdd) dom.inputIconAdd.hidden = !isList;
     if (dom.inputIconSearch) dom.inputIconSearch.hidden = isList;
@@ -2039,18 +2034,13 @@ export function createUI(actions) {
       empty.appendChild(actWrap);
 
       const tip = el('p', 'empty-state-tip');
-      const clipIcon = el('span', 'inline-tip-icon');
-      clipIcon.setAttribute('aria-hidden', 'true');
-      clipIcon.appendChild(ICONS.clipboard());
       const camIcon = el('span', 'inline-tip-icon');
       camIcon.setAttribute('aria-hidden', 'true');
       camIcon.appendChild(ICONS.camera());
       tip.append(
         document.createTextNode('Tipp: Über '),
-        clipIcon,
-        document.createTextNode(' oder '),
         camIcon,
-        document.createTextNode(' unten neben dem Eingabefeld fügst du eine Liste ein oder hängst ein Foto an.')
+        document.createTextNode(' unten rechts kannst du einen Zettel per KI einlesen, als Foto speichern oder eine Textliste einfügen.')
       );
       empty.appendChild(tip);
       view.appendChild(empty);
@@ -4552,6 +4542,9 @@ export function createUI(actions) {
         let target = ctx.defaultTarget;
         let scanAbortController = null;
         let isScanning = false;
+        let scannedPreparedImages = [];
+        let keepPhotosCheck = null;
+        let keepPhotosWrap = null;
 
         onClose(() => {
           if (scanAbortController) {
@@ -4676,9 +4669,32 @@ export function createUI(actions) {
           textarea.value = options.initialText.trim();
         }
         textField.appendChild(textarea);
+
+        // Option: Ausgelesene Originalfoto(s) zusätzlich als Foto-Zettel speichern (v34)
+        keepPhotosWrap = el('label', 'checkbox-row is-compact');
+        keepPhotosWrap.hidden = true;
+        keepPhotosCheck = document.createElement('input');
+        keepPhotosCheck.type = 'checkbox';
+        keepPhotosCheck.checked = Boolean(options.keepScannedPhotos);
+        const keepPhotosLabel = el('span', '', 'Originalfoto auch als Foto-Zettel speichern');
+        keepPhotosWrap.append(keepPhotosCheck, keepPhotosLabel);
+        textField.appendChild(keepPhotosWrap);
+
         form.appendChild(textField);
 
-        async function runAiScan(filesOrPhotos) {
+        function syncKeepPhotosCheckbox() {
+          if (!keepPhotosWrap) return;
+          const hasNewImages = scannedPreparedImages.length > 0;
+          keepPhotosWrap.hidden = !hasNewImages || target === 'base_catalog';
+          if (hasNewImages) {
+            keepPhotosLabel.textContent =
+              scannedPreparedImages.length === 1
+                ? 'Originalfoto auch als Foto-Zettel speichern'
+                : `Alle ${scannedPreparedImages.length} Originalfotos auch als Foto-Zettel speichern`;
+          }
+        }
+
+        async function runAiScan(filesOrPhotos, { isAlreadySaved = false } = {}) {
           if (!filesOrPhotos || filesOrPhotos.length === 0 || isScanning) return;
           if (!hasGeminiApiKey()) {
             openAiSettingsSheet();
@@ -4708,6 +4724,10 @@ export function createUI(actions) {
             const scanned = String(result?.text || '').trim();
             if (!scanned) {
               throw new Error('Keine lesbaren Artikel auf dem Foto erkannt.');
+            }
+            if (!isAlreadySaved && Array.isArray(result?.preparedImages)) {
+              scannedPreparedImages = scannedPreparedImages.concat(result.preparedImages);
+              syncKeepPhotosCheckbox();
             }
             if (textarea.value.trim().length > 0) {
               textarea.value = `${textarea.value.replace(/\s+$/, '')}\n${scanned}`;
@@ -4742,13 +4762,17 @@ export function createUI(actions) {
             return;
           }
           actions.onTriggerAiScanPicker((files) => {
-            runAiScan(files);
+            runAiScan(files, { isAlreadySaved: false });
           });
         });
 
-        if (Array.isArray(options.autoScanPhotos) && options.autoScanPhotos.length > 0) {
+        if (Array.isArray(options.autoScanFiles) && options.autoScanFiles.length > 0) {
           queueMicrotask(() => {
-            runAiScan(options.autoScanPhotos);
+            runAiScan(options.autoScanFiles, { isAlreadySaved: false });
+          });
+        } else if (Array.isArray(options.autoScanPhotos) && options.autoScanPhotos.length > 0) {
+          queueMicrotask(() => {
+            runAiScan(options.autoScanPhotos, { isAlreadySaved: true });
           });
         }
 
@@ -4983,7 +5007,17 @@ export function createUI(actions) {
 
         form.addEventListener('submit', (e) => {
           e.preventDefault();
-          actions.onRunBulkImport(textarea.value, target);
+          const keepPhotos = Boolean(
+            keepPhotosCheck &&
+              keepPhotosCheck.checked &&
+              scannedPreparedImages.length > 0 &&
+              target !== 'base_catalog'
+          );
+          const photosToSave = keepPhotos ? scannedPreparedImages.slice() : [];
+          actions.onRunBulkImport(textarea.value, target, {
+            keepPhotos,
+            scannedPhotos: photosToSave,
+          });
           close();
         });
 
@@ -5306,8 +5340,8 @@ export function createUI(actions) {
         desc: 'Rechts wischen hakt ab (oder öffnet wieder); links wischen markiert in der Einkaufsliste als „Ausverkauft“ bzw. entfernt in einer Geschäfts-/Personen-Auswahlliste nur dort.',
       },
       {
-        title: 'Person, Geschäft & KI-Scan',
-        desc: 'Oben sitzen Personen- und Geschäfts-Dropdown kompakt nebeneinander; links vor ⋮ schaltest du zwischen Einkaufsliste & Auswahlliste um. Im Clipboard-Button unten kannst du per „Foto-Scan“ ganze Einkaufszettel direkt mit Gemini auslesen.',
+        title: 'Person, Geschäft, Sprache & Kamera',
+        desc: 'Oben sitzen Personen- und Geschäfts-Dropdown nebeneinander; links vor ⋮ wechselst du zwischen Einkaufsliste & Auswahlliste. Unten im Feld startet 🎤 die Spracheingabe; über 📷 kannst du Zettel per KI auslesen, als Foto merken oder Textlisten einfügen.',
       },
       {
         title: '⋮⋮-Griff & Geschäft wechseln',
@@ -5335,6 +5369,86 @@ export function createUI(actions) {
       okBtn.type = 'button';
       okBtn.addEventListener('click', close);
       body.appendChild(okBtn);
+    });
+  }
+
+  // --- Bottom-Sheet: Zettel erfassen (kombinierter Kamera-Einstieg, v34) ---
+
+  function openCaptureMenuSheet() {
+    const aiReady = hasGeminiApiKey();
+
+    openSheet('Zettel erfassen', (body, close) => {
+      const list = el('div', 'capture-action-list');
+
+      function addCard({ icon, title, desc, primary = false, onClick }) {
+        const card = el(
+          'button',
+          primary ? 'capture-action-card is-primary' : 'capture-action-card'
+        );
+        card.type = 'button';
+
+        const iconBox = el('span', 'capture-action-icon');
+        iconBox.setAttribute('aria-hidden', 'true');
+        iconBox.appendChild(icon);
+
+        const textWrap = el('span', 'capture-action-text');
+        textWrap.append(
+          el('span', 'capture-action-title', title),
+          el('span', 'capture-action-desc', desc)
+        );
+
+        card.append(iconBox, textWrap);
+        card.addEventListener('click', () => {
+          close();
+          onClick();
+        });
+        list.appendChild(card);
+      }
+
+      addCard({
+        icon: ICONS.sparkle(),
+        title: 'Foto mit KI auslesen',
+        desc: aiReady
+          ? '1 oder mehrere Zettel-Fotos direkt als Artikelliste einlesen'
+          : 'Gemini API-Key einrichten, um Zettel automatisch auszulesen',
+        primary: true,
+        onClick: () => {
+          actions.onStartAiPhotoCapture({ keepPhotos: false });
+        },
+      });
+
+      if (aiReady) {
+        addCard({
+          icon: ICONS.sparkle(),
+          title: 'Mit KI auslesen & Foto behalten',
+          desc: 'Artikel einlesen und Originalfoto(s) zum Nachschauen speichern',
+          primary: false,
+          onClick: () => {
+            actions.onStartAiPhotoCapture({ keepPhotos: true });
+          },
+        });
+      }
+
+      addCard({
+        icon: ICONS.camera(),
+        title: 'Nur als Foto-Zettel speichern',
+        desc: '100 % offline speichern zum Heranzoomen & Durchstreichen',
+        primary: false,
+        onClick: () => {
+          actions.onTriggerOfflinePhotoPicker();
+        },
+      });
+
+      body.appendChild(list);
+      body.appendChild(el('div', 'divider'));
+
+      const textListBtn = el('button', 'btn btn-secondary btn-block capture-text-btn');
+      textListBtn.type = 'button';
+      textListBtn.append(ICONS.clipboard(), el('span', '', 'Textliste einfügen (Zwischenablage)'));
+      textListBtn.addEventListener('click', () => {
+        actions.onOpenBulkImportSheet();
+      });
+      body.appendChild(textListBtn);
     });
   }
 
@@ -5791,8 +5905,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v33`
-          : `Speicher: ${persistLabel} · v33`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v34`
+          : `Speicher: ${persistLabel} · v34`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -5848,6 +5962,7 @@ export function createUI(actions) {
     openCatalogItemSheet,
     openAssignSelectionsSheet,
     openBulkImportSheet,
+    openCaptureMenuSheet,
     openAiSettingsSheet,
     openBackupImportConfirmSheet,
     openResetSheet,
