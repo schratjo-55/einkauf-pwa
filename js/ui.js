@@ -315,6 +315,38 @@ const ICONS = {
       ],
       'icon icon-sm'
     ),
+  gallery: () =>
+    createSvgIcon(
+      [
+        {
+          tag: 'rect',
+          x: '3',
+          y: '4',
+          width: '18',
+          height: '16',
+          rx: '2.5',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+        },
+        {
+          tag: 'circle',
+          cx: '8.5',
+          cy: '9',
+          r: '1.5',
+          fill: 'currentColor',
+        },
+        {
+          d: 'M21 16l-5.2-5.2a1.5 1.5 0 0 0-2.1 0L7 17.5',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.9',
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      ],
+      'icon icon-sm'
+    ),
 };
 
 function el(tag, className, text) {
@@ -4676,21 +4708,31 @@ export function createUI(actions) {
         }
         form.appendChild(targetField);
 
-        // Label-Zeile mit 1-Tap „Foto-Scan“ (Gemini API) & „Einfügen“
+        // Label-Zeile mit 1-Tap „Kamera“, „Galerie“ (Gemini API) & „Einfügen“
         const textField = el('div', 'form-field');
         const labelRow = el('div', 'bulk-label-row');
-        const textLabel = el('label', 'form-label', 'Artikel (1 pro Zeile)');
+        const textLabel = el('label', 'form-label', 'Artikel');
         textLabel.setAttribute('for', 'bulk-import-textarea');
 
         const labelActions = el('div', 'bulk-label-actions');
 
-        const scanBtn = el('button', 'bulk-scan-btn');
-        scanBtn.type = 'button';
-        scanBtn.append(ICONS.sparkle(), el('span', '', 'Foto-Scan'));
-        scanBtn.setAttribute(
+        const scanCamBtn = el('button', 'bulk-scan-btn');
+        scanCamBtn.type = 'button';
+        scanCamBtn.append(ICONS.camera(), el('span', '', 'Kamera'));
+        scanCamBtn.setAttribute(
           'aria-label',
           hasGeminiApiKey()
-            ? 'Einkaufszettel-Foto(s) mit Gemini auslesen'
+            ? 'Zettel mit Rückkamera fotografieren und auslesen'
+            : 'KI-Foto-Scan (Gemini API) einrichten'
+        );
+
+        const scanGalleryBtn = el('button', 'bulk-paste-btn');
+        scanGalleryBtn.type = 'button';
+        scanGalleryBtn.append(ICONS.gallery(), el('span', '', 'Galerie'));
+        scanGalleryBtn.setAttribute(
+          'aria-label',
+          hasGeminiApiKey()
+            ? 'Zettel-Foto(s) aus Galerie auslesen'
             : 'KI-Foto-Scan (Gemini API) einrichten'
         );
 
@@ -4726,7 +4768,7 @@ export function createUI(actions) {
           }
         });
 
-        labelActions.append(scanBtn, pasteBtn);
+        labelActions.append(scanCamBtn, scanGalleryBtn, pasteBtn);
         labelRow.append(textLabel, labelActions);
         textField.appendChild(labelRow);
 
@@ -4785,7 +4827,8 @@ export function createUI(actions) {
           }
           isScanning = true;
           scanAbortController = new AbortController();
-          scanBtn.disabled = true;
+          scanCamBtn.disabled = true;
+          scanGalleryBtn.disabled = true;
           pasteBtn.disabled = true;
           scanStatusBar.hidden = false;
           scanStatusBar.className = 'ai-scan-status is-loading';
@@ -4833,21 +4876,28 @@ export function createUI(actions) {
           } finally {
             isScanning = false;
             scanAbortController = null;
-            scanBtn.disabled = false;
+            scanCamBtn.disabled = false;
+            scanGalleryBtn.disabled = false;
             pasteBtn.disabled = false;
           }
         }
 
-        scanBtn.addEventListener('click', () => {
+        function triggerBulkScan(source) {
           if (isScanning) return;
           if (!hasGeminiApiKey()) {
             openAiSettingsSheet();
             return;
           }
-          actions.onTriggerAiScanPicker((files) => {
-            runAiScan(files, { isAlreadySaved: false });
-          });
-        });
+          actions.onTriggerAiScanPicker(
+            (files) => {
+              runAiScan(files, { isAlreadySaved: false });
+            },
+            { source }
+          );
+        }
+
+        scanCamBtn.addEventListener('click', () => triggerBulkScan('camera'));
+        scanGalleryBtn.addEventListener('click', () => triggerBulkScan('gallery'));
 
         if (Array.isArray(options.autoScanFiles) && options.autoScanFiles.length > 0) {
           queueMicrotask(() => {
@@ -5455,13 +5505,14 @@ export function createUI(actions) {
     });
   }
 
-  // --- Bottom-Sheet: Zettel erfassen (kombinierter Kamera-Einstieg, v34) ---
+  // --- Bottom-Sheet: Zettel erfassen (direkte Rückkamera + Galerie, v39) ---
 
   function openCaptureMenuSheet() {
     const aiReady = hasGeminiApiKey();
 
     openSheet('Zettel erfassen', (body, close) => {
       const list = el('div', 'capture-action-list');
+      let keepPhotosCheck = null;
 
       function addCard({ icon, title, desc, primary = false, onClick }) {
         const card = el(
@@ -5482,34 +5533,45 @@ export function createUI(actions) {
 
         card.append(iconBox, textWrap);
         card.addEventListener('click', () => {
+          const keep = Boolean(keepPhotosCheck?.checked);
           close();
-          onClick();
+          onClick(keep);
         });
         list.appendChild(card);
       }
 
       addCard({
-        icon: ICONS.sparkle(),
-        title: 'Foto mit KI auslesen',
+        icon: ICONS.camera(),
+        title: 'Zettel fotografieren (KI-Scan)',
         desc: aiReady
-          ? '1 oder mehrere Zettel-Fotos direkt als Artikelliste einlesen'
+          ? 'Öffnet direkt die Rückkamera und liest die Artikel per KI ein'
           : 'Gemini API-Key einrichten, um Zettel automatisch auszulesen',
         primary: true,
-        onClick: () => {
-          actions.onStartAiPhotoCapture({ keepPhotos: false });
+        onClick: (keep) => {
+          actions.onStartAiPhotoCapture({ keepPhotos: keep, source: 'camera' });
         },
       });
 
       if (aiReady) {
         addCard({
-          icon: ICONS.sparkle(),
-          title: 'Mit KI auslesen & Foto behalten',
-          desc: 'Artikel einlesen und Originalfoto(s) zum Nachschauen speichern',
+          icon: ICONS.gallery(),
+          title: 'Fotos aus Galerie auslesen',
+          desc: '1 oder mehrere Fotos (z. B. Vorder- & Rückseite) gleichzeitig scannen',
           primary: false,
-          onClick: () => {
-            actions.onStartAiPhotoCapture({ keepPhotos: true });
+          onClick: (keep) => {
+            actions.onStartAiPhotoCapture({ keepPhotos: keep, source: 'gallery' });
           },
         });
+
+        const keepRow = el('label', 'checkbox-row is-compact capture-keep-row');
+        keepPhotosCheck = document.createElement('input');
+        keepPhotosCheck.type = 'checkbox';
+        keepPhotosCheck.checked = false;
+        keepRow.append(
+          keepPhotosCheck,
+          el('span', '', 'Originalfoto zusätzlich als Zettel behalten')
+        );
+        list.appendChild(keepRow);
       }
 
       addCard({
@@ -5595,16 +5657,28 @@ export function createUI(actions) {
       });
 
       addCard({
-        icon: ICONS.sparkle(),
-        title: 'Foto mit KI auslesen',
+        icon: ICONS.camera(),
+        title: 'Foto aufnehmen (KI-Scan)',
         desc: aiReady
-          ? 'Artikel von 1 oder mehreren Fotos direkt in diese Auswahlliste einlesen'
+          ? 'Direkt mit der Rückkamera abfotografieren & auslesen'
           : 'Gemini API-Key einrichten, um Fotos automatisch auszulesen',
         primary: false,
         onClick: () => {
-          actions.onStartAiPhotoCapture({ keepPhotos: false });
+          actions.onStartAiPhotoCapture({ keepPhotos: false, source: 'camera' });
         },
       });
+
+      if (aiReady) {
+        addCard({
+          icon: ICONS.gallery(),
+          title: 'Fotos aus Galerie auslesen',
+          desc: '1 oder mehrere Fotos direkt in diese Auswahlliste einlesen',
+          primary: false,
+          onClick: () => {
+            actions.onStartAiPhotoCapture({ keepPhotos: false, source: 'gallery' });
+          },
+        });
+      }
 
       addCard({
         icon: ICONS.clipboard(),
@@ -6131,8 +6205,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v38`
-          : `Speicher: ${persistLabel} · v38`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v39`
+          : `Speicher: ${persistLabel} · v39`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }

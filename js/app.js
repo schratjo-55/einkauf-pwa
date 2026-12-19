@@ -49,6 +49,7 @@ async function syncPhotoCounts() {
 let ui = null;
 let photoViewer = null;
 let photoFileInput = null;
+let aiScanCameraInput = null;
 let aiScanFileInput = null;
 let aiScanFileCallback = null;
 let backupFileInput = null;
@@ -1121,11 +1122,12 @@ const actions = {
     return testGeminiConnection({ apiKey, model, thinkingLevel, signal });
   },
 
-  onTriggerAiScanPicker(callback) {
-    if (!aiScanFileInput) return;
+  onTriggerAiScanPicker(callback, { source = 'gallery' } = {}) {
+    const input = source === 'camera' ? aiScanCameraInput : aiScanFileInput;
+    if (!input) return;
     aiScanFileCallback = typeof callback === 'function' ? callback : null;
-    aiScanFileInput.value = '';
-    aiScanFileInput.click();
+    input.value = '';
+    input.click();
   },
 
   async onScanPhotosWithGemini(filesOrPhotos, { signal } = {}) {
@@ -1162,7 +1164,7 @@ const actions = {
     };
   },
 
-  onStartAiPhotoCapture({ keepPhotos = false } = {}) {
+  onStartAiPhotoCapture({ keepPhotos = false, source = 'camera' } = {}) {
     if (!store.hasGeminiApiKey()) {
       ui.showSnackbar('Bitte zuerst deinen Gemini API-Key hinterlegen.', {
         durationMs: 3200,
@@ -1170,13 +1172,16 @@ const actions = {
       ui.openAiSettingsSheet();
       return;
     }
-    actions.onTriggerAiScanPicker((files) => {
-      if (!files || files.length === 0) return;
-      ui.openBulkImportSheet(store.getState(), viewState, {
-        autoScanFiles: files,
-        keepScannedPhotos: keepPhotos,
-      });
-    });
+    actions.onTriggerAiScanPicker(
+      (files) => {
+        if (!files || files.length === 0) return;
+        ui.openBulkImportSheet(store.getState(), viewState, {
+          autoScanFiles: files,
+          keepScannedPhotos: keepPhotos,
+        });
+      },
+      { source }
+    );
   },
 
   onTriggerOfflinePhotoPicker() {
@@ -1744,6 +1749,7 @@ async function bootstrap() {
 
   ui = createUI(actions);
   photoFileInput = document.getElementById('photo-file-input');
+  aiScanCameraInput = document.getElementById('ai-scan-camera-input');
   aiScanFileInput = document.getElementById('ai-scan-file-input');
   backupFileInput = document.getElementById('backup-file-input');
   photoViewer = createPhotoViewer({
@@ -1813,16 +1819,23 @@ async function bootstrap() {
     });
   }
 
+  const handleAiScanInputChange = (e) => {
+    const inputEl = e.currentTarget;
+    const files = Array.from(inputEl.files || []);
+    inputEl.value = '';
+    const cb = aiScanFileCallback;
+    aiScanFileCallback = null;
+    if (files.length > 0 && typeof cb === 'function') {
+      cb(files);
+    }
+  };
+
+  if (aiScanCameraInput) {
+    aiScanCameraInput.addEventListener('change', handleAiScanInputChange);
+  }
+
   if (aiScanFileInput) {
-    aiScanFileInput.addEventListener('change', (e) => {
-      const files = Array.from(e.target.files || []);
-      aiScanFileInput.value = '';
-      const cb = aiScanFileCallback;
-      aiScanFileCallback = null;
-      if (files.length > 0 && typeof cb === 'function') {
-        cb(files);
-      }
-    });
+    aiScanFileInput.addEventListener('change', handleAiScanInputChange);
   }
 
   if (backupFileInput) {
