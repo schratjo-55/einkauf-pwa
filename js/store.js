@@ -1945,21 +1945,21 @@ function persistRoot() {
   return op;
 }
 
-function notify() {
+function notify(meta = {}) {
   for (const fn of listeners) {
     try {
-      fn(state);
+      fn(state, meta);
     } catch (err) {
       console.error('Fehler im Store-Subscriber:', err);
     }
   }
 }
 
-function commit() {
+function commit(meta = {}) {
   persistRoot().catch(() => {
     // Fehler wird bereits über writeQueue -> console.error & notifyPersistError gemeldet
   });
-  notify();
+  notify(meta);
 }
 
 export function flush() {
@@ -2015,7 +2015,7 @@ export async function saveAiSecrets(partial) {
     });
     await op;
   }
-  notify();
+  notify({ preserveUndo: true });
   return { ...aiSecrets };
 }
 
@@ -2118,7 +2118,7 @@ export function setActiveClient(clientId) {
   if (!state || state.activeClientId === clientId) return;
   if (!state.clients.some((c) => c.id === clientId)) return;
   state.activeClientId = clientId;
-  commit();
+  commit({ preserveUndo: true });
 }
 
 export function addClient({ name, color, switchTo = true }) {
@@ -2225,7 +2225,7 @@ export function setActiveShop(shopId, clientId = state?.activeClientId) {
   if (!client || client.activeShopId === shopId) return;
   if (!client.shops.some((s) => s.id === shopId)) return;
   client.activeShopId = shopId;
-  commit();
+  commit({ preserveUndo: true });
 }
 
 export function addShop({ name, switchTo = true }, clientId = state?.activeClientId) {
@@ -4628,7 +4628,7 @@ export function clearShoppingList(
 export function updateSettings(partial) {
   if (!state || !partial || typeof partial !== 'object') return;
   state.settings = { ...state.settings, ...partial };
-  commit();
+  commit({ preserveUndo: true });
 }
 
 // --- JSON-Backup (Export & Import, ohne binäre scanPhotos & ohne secrets) ---
@@ -6344,7 +6344,7 @@ export function applyLearnedCategoryUpdates(appState, categoryByName) {
 export function applyAiCategoryUpdates(categoryByName) {
   const res = applyLearnedCategoryUpdates(state, categoryByName);
   if (res.updatedCount > 0) {
-    commit();
+    commit({ preserveUndo: true });
   }
   return res;
 }

@@ -1990,7 +1990,10 @@ async function bootstrap() {
     }
   });
 
-  store.subscribe(() => {
+  store.subscribe((_nextState, meta) => {
+    if (!meta?.preserveUndo) {
+      ui?.clearHeaderUndo?.();
+    }
     viewState.photoCountsByKey = store.getPhotoCountsSnapshot();
     renderApp();
   });

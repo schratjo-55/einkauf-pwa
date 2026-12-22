@@ -722,6 +722,57 @@ export function createOverlayHistoryController({
   };
 }
 
+/**
+ * Pure, in Node testbare Steuerung für den Header-Undo-Button (v43):
+ * Rückgängig-Aktionen werden nicht mehr als aufpoppende Snackbar angezeigt,
+ * sondern still im Header-Button gepuffert und bei Auslösung einmalig ausgeführt.
+ */
+export function createHeaderUndoController(onChange = null) {
+  let pending = null;
+
+  function emit(reason) {
+    if (typeof onChange === 'function') {
+      onChange(pending, reason);
+    }
+  }
+
+  return {
+    set(onUndo, label = '') {
+      if (typeof onUndo !== 'function') {
+        pending = null;
+        emit('cleared');
+        return false;
+      }
+      pending = {
+        onUndo,
+        label: String(label ?? '').trim(),
+      };
+      emit('armed');
+      return true;
+    },
+    clear() {
+      if (!pending) return false;
+      pending = null;
+      emit('cleared');
+      return true;
+    },
+    trigger() {
+      if (!pending) return false;
+      const current = pending;
+      pending = null;
+      emit('triggered');
+      current.onUndo();
+      return true;
+    },
+    hasPending() {
+      return Boolean(pending);
+    },
+    getPendingLabel() {
+      return pending ? pending.label : '';
+    },
+  };
+}
+
 export function createUI(actions) {
   const dom = {
     appShell: document.querySelector('.app-shell'),
@@ -733,6 +784,7 @@ export function createUI(actions) {
     headerShopName: document.getElementById('header-shop-name'),
     headerShopCount: document.getElementById('header-shop-count'),
     headerOtherShopsDot: document.getElementById('header-other-shops-dot'),
+    headerUndoBtn: document.getElementById('header-undo-btn'),
     catalogBackBtn: document.getElementById('catalog-back-btn'),
     badgeList: document.getElementById('badge-list'),
     menuBtn: document.getElementById('menu-btn'),
@@ -771,10 +823,49 @@ export function createUI(actions) {
     completeArmedKey = null;
   }
 
+  // --- Header-Undo-Button (v43) ---
+
+  const headerUndo = createHeaderUndoController((pending, reason) => {
+    const btn = dom.headerUndoBtn;
+    if (!btn) return;
+    if (!pending) {
+      btn.hidden = true;
+      btn.classList.remove('is-fresh');
+      btn.setAttribute('aria-label', 'Letzte Aktion rückgängig machen');
+      btn.title = 'Letzte Aktion rückgängig machen';
+      return;
+    }
+    const hint = pending.label
+      ? `Rückgängig: ${pending.label}`
+      : 'Letzte Aktion rückgängig machen';
+    btn.setAttribute('aria-label', hint);
+    btn.title = hint;
+    btn.hidden = false;
+    if (reason === 'armed') {
+      btn.classList.remove('is-fresh');
+      // Reflow erzwingen, damit die dezente Einblend-Animation bei neuer Aktion erneut läuft
+      void btn.offsetWidth;
+      btn.classList.add('is-fresh');
+    }
+  });
+
+  function clearHeaderUndo() {
+    headerUndo.clear();
+  }
+
+  function hasHeaderUndo() {
+    return headerUndo.hasPending();
+  }
+
   // --- Persistente Event-Listener ---
 
   dom.clientSwitcherBtn.addEventListener('click', () => actions.onOpenClientSwitcher());
   dom.shopSwitcherBtn?.addEventListener('click', () => actions.onOpenShopSwitcher());
+  dom.headerUndoBtn?.addEventListener('click', () => {
+    if (!headerUndo.hasPending()) return;
+    navigator.vibrate?.(14);
+    headerUndo.trigger();
+  });
   dom.catalogBackBtn?.addEventListener('click', () => actions.onSwitchTab('list'));
   dom.menuBtn.addEventListener('click', () => actions.onOpenMenuSheet());
   dom.cameraBtn.addEventListener('click', () => actions.onCameraClick());
@@ -846,20 +937,19 @@ export function createUI(actions) {
   }
 
   function showSnackbar(message, options = {}) {
-    const { undoLabel = 'Rückgängig', onUndo = null, durationMs = 4500 } = options;
+    const { onUndo = null, durationMs = 4500 } = options;
+
+    // v43: Rückgängig-Aktionen niemals als störende Snackbar aufpoppen lassen,
+    // sondern stattdessen still über den runden Rückgängig-Button im Header anbieten.
+    if (typeof onUndo === 'function') {
+      hideSnackbar();
+      headerUndo.set(onUndo, message);
+      return;
+    }
+
     hideSnackbar();
     const msgSpan = el('span', 'snackbar-msg', message);
     dom.snackbar.appendChild(msgSpan);
-
-    if (typeof onUndo === 'function') {
-      const undoBtn = el('button', 'snackbar-undo-btn', undoLabel);
-      undoBtn.type = 'button';
-      undoBtn.addEventListener('click', () => {
-        hideSnackbar();
-        onUndo();
-      });
-      dom.snackbar.appendChild(undoBtn);
-    }
 
     dom.snackbar.hidden = false;
     snackbarTimer = setTimeout(() => {
@@ -6452,8 +6542,8 @@ export function createUI(actions) {
           : 'Standard';
       const statusLine =
         typeof storageInfo.usage === 'number'
-          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v42`
-          : `Speicher: ${persistLabel} · v42`;
+          ? `Speicher: ${formatBytes(storageInfo.usage)} (${persistLabel}) · v43`
+          : `Speicher: ${persistLabel} · v43`;
       body.appendChild(el('div', 'menu-status-footer', statusLine));
     });
   }
@@ -6495,6 +6585,8 @@ export function createUI(actions) {
     syncSearchControls,
     showSnackbar,
     hideSnackbar,
+    clearHeaderUndo,
+    hasHeaderUndo,
     showUpdateBanner,
     hideUpdateBanner,
     closeSheet,
